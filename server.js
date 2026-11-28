@@ -454,8 +454,6 @@ app.get(path.join(PREFIX, 'operator', 'descriptor'), (_req, res) => {
   if (descriptor.service && descriptor.service.schema) {
     descriptor.service.schema.url = config.SCHEMA_URL;
   }
-  descriptor.funding_rules.funding_timeout = `${config.FUNDING_TIMEOUT_SECONDS}_seconds`;
-  descriptor.updated_at = Math.floor(Date.now() / 1000);
   res.json(descriptor);
 });
 
@@ -699,9 +697,48 @@ app.post(path.join(PREFIX, 'coordination', 'action'), requireBackend, requireNos
       return res.status(500).json({ error: 'stored root is invalid', errors: rootParsed.errors });
     }
 
-    const actResult = pip02.validateAction(event, rootParsed.root, expectedPrev);
+    const prevRef = (event.tags || []).find((t) => t[0] === 'e' && t[3] === 'prev');
+    const prevId = prevRef?.[1];
+    if (!prevId) {
+      return res.status(400).json({ error: 'action must contain an e tag with marker "prev"' });
+    }
+
+    // Validate structure and linkage against the action's declared predecessor.
+    const actResult = pip02.validateAction(event, rootParsed.root, prevId);
     if (!actResult.valid) {
       return res.status(400).json({ error: 'action validation failed', errors: actResult.errors });
+    }
+
+    // The declared predecessor MUST be a known event in this coordination
+    // (the root or an already-stored action); anything else is out of order.
+    const allActions = await coordination.listActions(coordinationId);
+    const knownIds = new Set([rootRow.coordination_id, ...allActions.map((a) => a.action_id)]);
+    if (!knownIds.has(prevId)) {
+      return res.status(400).json({ error: 'action prev reference does not identify a known chain event (out of order)' });
+    }
+
+    // A predecessor that is not the current tip is a sibling: it forks the
+    // chain. PIP-02 requires retaining both siblings as evidence, freezing
+    // further economic action, and refusing to select a canonical branch by
+    // arrival order. Store the sibling and freeze.
+    if (prevId !== expectedPrev) {
+      try {
+        await coordination.storeForkAction(event, {
+          coordinationId,
+          actionType: actResult.action.actionType,
+          prevId,
+          content: actResult.action.content,
+          data: actResult.action.data,
+        });
+      } catch (storeErr) {
+        return res.status(409).json({ error: storeErr.message });
+      }
+      return res.status(409).json({
+        error: 'coordination forked: sibling action retained as evidence and the chain is frozen',
+        coordination_id: coordinationId,
+        action_id: event.id,
+        forked: true,
+      });
     }
 
     // Validate-before-persist: simulate the chain with the candidate action
@@ -721,25 +758,21 @@ app.post(path.join(PREFIX, 'coordination', 'action'), requireBackend, requireNos
     }
 
     // Persist only after validation passes.
-    const prevRef = (event.tags || []).find((t) => t[0] === 'e' && t[3] === 'prev');
     try {
       await coordination.storeAction(event, {
         coordinationId,
         actionType: actResult.action.actionType,
-        prevId: prevRef?.[1] ?? expectedPrev,
+        prevId,
         content: actResult.action.content,
         data: actResult.action.data,
       });
     } catch (storeErr) {
-      // The unique constraint on (coordination_id, prev_id) or the
-      // compare-and-set tip update detected a concurrent action / fork.
+      // The compare-and-set tip update detected a concurrent action / fork.
       return res.status(409).json({ error: storeErr.message });
     }
 
     // Update the derived state on the root (guarded against forked roots).
-    if (stateResult.valid) {
-      await coordination.updateState(coordinationId, stateResult.state);
-    }
+    await coordination.updateState(coordinationId, stateResult.state);
 
     res.json({
       action_id: event.id,
@@ -764,11 +797,15 @@ app.get(path.join(PREFIX, 'coordination', ':coordinationId'), requireBackend, re
 
     const chain = await coordination.getOrderedChain(coordinationId);
     const actionEvents = chain.actions.map((a) => a.raw_event);
-    const stateResult = pip02.validateChain(rootRow.raw_event, actionEvents, swapProfile);
+    // A forked coordination has no canonical branch: never derive a winner
+    // from arrival order. Report the fork and surface actions as evidence.
+    const stateResult = rootRow.forked
+      ? { valid: false, state: 'forked', terminal: false, history: [], errors: ['coordination is forked; no canonical branch is selected'] }
+      : pip02.validateChain(rootRow.raw_event, actionEvents, swapProfile);
 
     res.json({
       coordination_id: coordinationId,
-      state: stateResult.valid ? stateResult.state : 'invalid',
+      state: stateResult.state,
       terminal: stateResult.terminal,
       forked: rootRow.forked,
       profile: rootRow.profile,

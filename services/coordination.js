@@ -92,11 +92,48 @@ async function storeAction(actionEvent, parsed) {
     .maybeSingle();
   if (updateErr) throw new Error(`[coordination] chain tip update failed: ${updateErr.message}`);
   if (!tipUpdate) {
-    // The tip didn't match — either a concurrent action won, or the root
-    // is forked. The action is stored (it's evidence of the fork) but the
-    // tip was not advanced.
+    // The tip didn't match — a concurrent action won the race, which is a
+    // fork. The action is stored (it is evidence of the fork) but the tip is
+    // not advanced. Mark the root forked so all further economic action is
+    // frozen (race-safe and idempotent).
+    const { error: forkErr } = await db.from('coordination_roots')
+      .update({ forked: true, state: 'forked' })
+      .eq('coordination_id', parsed.coordinationId)
+      .eq('forked', false);
+    if (forkErr) throw new Error(`[coordination] fork marking failed: ${forkErr.message}`);
     throw new Error(`[coordination] chain tip was not at ${parsed.prevId}; concurrent action or fork detected`);
   }
+}
+
+/**
+ * Store an action that extends a non-tip predecessor. This is a fork: the
+ * action is retained as evidence (PIP-02 requires keeping both siblings), the
+ * chain tip is NOT advanced, and the coordination is frozen so no branch is
+ * selected by arrival order.
+ */
+async function storeForkAction(actionEvent, parsed) {
+  const db = supabase();
+  const { error } = await db.from('coordination_actions').insert({
+    action_id: actionEvent.id,
+    coordination_id: parsed.coordinationId,
+    event_pubkey: actionEvent.pubkey,
+    created_at: new Date(actionEvent.created_at * 1000).toISOString(),
+    action_type: parsed.actionType,
+    prev_id: parsed.prevId,
+    content: parsed.content,
+    data: parsed.data || null,
+    raw_event: actionEvent,
+  });
+  if (error?.code === '23505') {
+    throw new Error(`[coordination] duplicate action_id — replayed action`);
+  }
+  if (error) throw new Error(`[coordination] storeForkAction failed: ${error.message}`);
+
+  // Freeze the coordination. Never advance the tip to either fork branch.
+  const { error: forkErr } = await db.from('coordination_roots')
+    .update({ forked: true, state: 'forked' })
+    .eq('coordination_id', parsed.coordinationId);
+  if (forkErr) throw new Error(`[coordination] fork marking failed: ${forkErr.message}`);
 }
 
 /**
@@ -161,6 +198,8 @@ module.exports = {
   storeRoot,
   getRoot,
   storeAction,
+  storeForkAction,
+  listActions,
   getOrderedChain,
   updateState,
 };
