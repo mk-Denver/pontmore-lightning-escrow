@@ -135,6 +135,72 @@ The service prints its readiness, the descriptor URL, and confirms the backend i
 
 ---
 
+## Local Docker testing
+
+A `docker-compose.yml` is included for instant local testing with Postgres + PostgREST (a Supabase-compatible REST API) and the escrow service. No Supabase account or Blink API key is required to start.
+
+### Quick start
+
+```bash
+cp .env.docker.example .env.docker
+docker compose up --build
+```
+
+`.env.docker` is gitignored; copy it from the committed `.env.docker.example` first.
+
+This starts three containers:
+
+| Service | Port | Description |
+|---|---|---|
+| `db` | `5432` | PostgreSQL 16 with `schema.sql` applied on first run |
+| `postgrest` | `3001` | PostgREST — Supabase-compatible REST API the JS client talks to |
+| `escrow` | `3000` | The escrow service (`node --watch server.js` for hot reload) |
+
+### Endpoints
+
+```
+http://localhost:3000/health                                  # Liveness + backend status
+http://localhost:3000/pontmore/v1/descriptor                  # PIP-01 descriptor
+http://localhost:3000/pontmore/v1/openapi/v1.0.0.json          # OpenAPI schema
+```
+
+### Configuration
+
+All test values are in `.env.docker` (copy it from `.env.docker.example`). If `OPERATOR_NSEC` is left blank, an ephemeral operator key is generated at container startup, so the local environment works without committing any secret. To find the derived pubkey:
+
+```bash
+docker compose logs escrow | grep OPERATOR_PUBKEY
+```
+
+### What works without Blink
+
+With `BLINK_API_KEY` blank (the default in `.env.docker`), the service runs in **descriptor-only mode**:
+
+- The descriptor and OpenAPI schema are served
+- Health checks report `backend_configured: false`
+- Escrow mutations (create, fund, release, refund) return `503` until a real Blink key is set
+
+To test with real Lightning, set `BLINK_API_KEY` in `.env.docker` and restart:
+
+```bash
+docker compose down && docker compose up --build
+```
+
+### Reset the database
+
+```bash
+docker compose down -v   # removes the Postgres volume
+docker compose up --build
+```
+
+### Connect to Postgres directly
+
+```bash
+docker compose exec db psql -U postgres -d escrow
+```
+
+---
+
 ## API overview
 
 All protected routes live under `SERVICE_PATH_PREFIX` (default `/pontmore/v1`) and require a NIP-98 `Authorization: Nostr <base64>` header. The auth event is `kind 27235` with `['u', <full URL>]` and `['method', <HTTP method>]` tags, and a `['payload', sha256(body)]` tag when a body is present.
