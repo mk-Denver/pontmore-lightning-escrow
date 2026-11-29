@@ -240,15 +240,24 @@ Coordination routes need only the database (`SUPABASE_PROJECT_URL` / `SUPABASE_S
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/pontmore/v1/operator/escrows` | List escrow instances (filter by `?state=`). |
-| `GET` | `/pontmore/v1/operator/escrows/:id` | Detail for one escrow (internal payment fields stripped). |
+| `GET` | `/pontmore/v1/operator/escrows/:id` | Detail for one escrow (internal payment fields stripped; includes ledger payouts). |
 | `POST` | `/pontmore/v1/operator/disputes` | File a dispute on an escrow. |
 | `POST` | `/pontmore/v1/operator/disputes/:id/resolve` | Resolve a dispute and execute the payout. |
 | `POST` | `/pontmore/v1/operator/escrows/:id/cancel` | Cancel an expired/abandoned escrow with automatic refunds. |
+| `POST` | `/pontmore/v1/operator/escrows/:id/payouts/retry` | Retry unsent payouts for a terminal escrow from the ledger. |
 | `GET` | `/pontmore/v1/operator/descriptor` | The served descriptor (operator view). |
 | `POST` | `/pontmore/v1/operator/publish` | Broadcast a signed `kind 30361` descriptor event to relays. |
 | `POST` | `/pontmore/v1/operator/unpublish` | Broadcast a `kind 5` deletion event for descriptor event ids. |
 
 A static dashboard is served at `/operator`.
+
+### Disputes and payouts
+
+- **Dispute classes (PIP-03)** — `payment_not_received`, `payment_amount_mismatch`, `payout_not_sent`, `payout_amount_mismatch`, `escrow_funding_failure`, `conflicting_external_confirmations`, `fraud_or_impersonation_risk`, `timeout_and_abandonment`. Shared by the participant and operator endpoints via `lib/dispute.js`.
+- **Resolution is release/refund only.** The `resolution_mode` maps deterministically to one terminal outcome: `confirm_customer_claim` → refund, `confirm_agent_claim` → release, `cancel_and_refund` → refund. Split outcomes and "under review" states are intentionally not offered.
+- **Payout ledger (`escrow_payouts`)** — every operator-driven payout claims a ledger row (unique per escrow/purpose/recipient) before sending. Retries and the recovery job only pay rows that are not yet `sent` and whose claim lease has expired, so a crash or a duplicate request cannot pay a recipient twice.
+- **Recovery** — a cron job runs every 5 minutes (plus at startup): released escrows retry the decision payout; refunded/canceled escrows retry per-funder refunds, but only when ledger rows exist (pre-ledger escrows are skipped to avoid double-payment).
+- **Dashboard** — the operator dashboard at `/operator` has a dedicated Disputes tab, a mode-driven resolve form, a payout ledger view per escrow, and cancel/retry payout actions. All participant-controlled fields are HTML-escaped before rendering.
 
 ---
 

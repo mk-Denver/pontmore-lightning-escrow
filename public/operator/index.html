@@ -82,11 +82,11 @@ code { background: #1f1f2a; padding: 1px 5px; border-radius: 3px; font-size: 0.8
 
 <div class="tabs" id="tabs">
   <div class="tab active" data-state="" onclick="setFilter('')">All</div>
+  <div class="tab" data-mode="disputes" onclick="showDisputesTab()">Disputes</div>
   <div class="tab" data-state="created" onclick="setFilter('created')">Created</div>
   <div class="tab" data-state="partially_funded" onclick="setFilter('partially_funded')">Partial</div>
   <div class="tab" data-state="active" onclick="setFilter('active')">Active</div>
   <div class="tab" data-state="release_pending" onclick="setFilter('release_pending')">Release Pending</div>
-  <div class="tab" data-state="disputed" onclick="setFilter('disputed')">Disputed</div>
   <div class="tab" data-state="released" onclick="setFilter('released')">Released</div>
   <div class="tab" data-state="refunded" onclick="setFilter('refunded')">Refunded</div>
   <div class="tab" data-state="canceled" onclick="setFilter('canceled')">Canceled</div>
@@ -156,11 +156,15 @@ const DISPUTE_CLASSES = {
 };
 
 const RESOLUTION_MODES = {
-  confirm_customer_claim: 'Confirm Customer Claim',
-  confirm_agent_claim: 'Confirm Agent Claim',
-  split_outcome: 'Split Outcome',
-  cancel_and_refund: 'Cancel and Refund',
-  escalate_manual_review: 'Escalate to Manual Review',
+  confirm_customer_claim: 'Confirm Customer Claim (Refund)',
+  confirm_agent_claim: 'Confirm Agent Claim (Release)',
+  cancel_and_refund: 'Cancel and Refund (Refund)',
+};
+
+const RESOLUTION_OUTCOMES = {
+  confirm_customer_claim: 'refund',
+  confirm_agent_claim: 'release',
+  cancel_and_refund: 'refund',
 };
 
 let operatorPubkey = null;
@@ -405,7 +409,7 @@ async function confirmDeleteListing() {
 }
 window.confirmDeleteListing = confirmDeleteListing;
 
-function fmtSats(s) { return (s/1000).toFixed(0)+'k'; }
+function fmtSats(s) { return Number(s || 0).toLocaleString('en-US') + ' sats'; }
 function fmtDate(d) { return d ? new Date(d).toLocaleString() : '\u2014'; }
 function fmtPubkey(pk) { return pk ? pk.slice(0,8)+'\u2026'+pk.slice(-4) : '\u2014'; }
 function renderLabel(obj, val) {
@@ -417,15 +421,35 @@ function renderTable(rows) {
   const tbody = document.getElementById('escrow-rows');
   tbody.innerHTML = rows.length === 0
     ? '<tr><td colspan="7" class="empty" style="text-align:center">No escrow instances match this filter.</td></tr>'
-    : rows.map(r => `<tr onclick="showDetail('${r.escrow_id}')">
-        <td><code title="${r.escrow_id}">${r.escrow_id.slice(0,8)}\u2026</code></td>
-        <td><span class="state-badge state-${r.state}">${r.state}</span></td>
-        <td>${fmtSats(r.amount_sats)}</td>
-        <td><span class="field-value pubkey">${fmtPubkey(r.creator_pubkey)}</span></td>
-        <td><span class="field-value pubkey">${fmtPubkey(r.counterparty_pubkey)}</span></td>
-        <td>${r.dispute_class ? renderLabel(DISPUTE_CLASSES, r.dispute_class) : '\u2014'}</td>
-        <td>${fmtDate(r.updated_at)}</td>
+    : rows.map(r => `<tr onclick="showDetail('${escHtml(r.escrow_id)}')">
+        <td><code title="${escHtml(r.escrow_id)}">${escHtml(String(r.escrow_id).slice(0,8))}\u2026</code></td>
+        <td><span class="state-badge state-${escHtml(r.state)}">${escHtml(r.state)}</span></td>
+        <td>${escHtml(fmtSats(r.amount_sats))}</td>
+        <td><span class="field-value pubkey">${escHtml(fmtPubkey(r.creator_pubkey))}</span></td>
+        <td><span class="field-value pubkey">${escHtml(fmtPubkey(r.counterparty_pubkey))}</span></td>
+        <td>${r.dispute_class ? escHtml(renderLabel(DISPUTE_CLASSES, r.dispute_class)) : '\u2014'}</td>
+        <td>${escHtml(fmtDate(r.updated_at))}</td>
       </tr>`).join('');
+}
+
+function renderPayouts(payouts) {
+  if (!payouts || payouts.length === 0) return '';
+  const rows = payouts.map((p) => `<tr>
+    <td>${escHtml(p.purpose)}</td>
+    <td class="field-value pubkey">${escHtml(fmtPubkey(p.recipient_pubkey))}</td>
+    <td>${escHtml(fmtSats(p.amount_sats))}</td>
+    <td>${escHtml(p.status)}</td>
+    <td>${escHtml(String(p.attempt_count ?? 0))}</td>
+    <td>${escHtml(p.last_error || '\u2014')}</td>
+  </tr>`).join('');
+  return `
+<div class="form-card" style="margin-top:12px">
+  <h3>Payout Ledger</h3>
+  <table style="font-size:0.8rem">
+    <thead><tr><th>Purpose</th><th>Recipient</th><th>Amount</th><th>Status</th><th>Attempts</th><th>Last Error</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>
+</div>`;
 }
 
 async function showDetail(escrowId) {
@@ -433,43 +457,47 @@ async function showDetail(escrowId) {
   try {
     const r = await operatorFetch('GET', DR + '/escrows/' + escrowId);
     const area = document.getElementById('detail-area');
+    const terminal = ['released', 'refunded', 'canceled'].includes(r.state);
     area.innerHTML = `
 <div class="detail-panel">
-<h2>Escrow ${r.escrow_id}</h2>
+<h2>Escrow ${escHtml(r.escrow_id)}</h2>
 
-<div class="field"><div class="field-label">State</div><div class="field-value"><span class="state-badge state-${r.state}">${r.state}</span></div></div>
-<div class="field"><div class="field-label">Funding Model</div><div class="field-value">${r.funding_model}</div></div>
-<div class="field"><div class="field-label">Amount</div><div class="field-value">${r.amount_sats} sats (${(r.amount_sats/100000000).toFixed(2)} BTC)</div></div>
-<div class="field"><div class="field-label">Platform Fee</div><div class="field-value">${r.platform_fee_sats} sats</div></div>
-<div class="field"><div class="field-label">Creator (Funder)</div><div class="field-value pubkey">${r.creator_pubkey}</div></div>
-<div class="field"><div class="field-label">Counterparty</div><div class="field-value pubkey">${r.counterparty_pubkey || '\u2014 (not joined)'}</div></div>
-<div class="field"><div class="field-label">Description</div><div class="field-value">${r.description || '\u2014'}</div></div>
-<div class="field"><div class="field-label">Refund LN Address</div><div class="field-value">${r.refund_ln_address || '\u2014'}</div></div>
-<div class="field"><div class="field-label">Payout LN Address</div><div class="field-value">${r.payout_ln_address || '\u2014'}</div></div>
+<div class="field"><div class="field-label">State</div><div class="field-value"><span class="state-badge state-${escHtml(r.state)}">${escHtml(r.state)}</span></div></div>
+<div class="field"><div class="field-label">Funding Model</div><div class="field-value">${escHtml(r.funding_model || '\u2014')}</div></div>
+<div class="field"><div class="field-label">Amount</div><div class="field-value">${escHtml(fmtSats(r.amount_sats))} (${escHtml((Number(r.amount_sats)/100000000).toFixed(8))} BTC)</div></div>
+<div class="field"><div class="field-label">Platform Fee</div><div class="field-value">${escHtml(fmtSats(r.platform_fee_sats))}</div></div>
+<div class="field"><div class="field-label">Creator (Funder)</div><div class="field-value pubkey">${escHtml(r.creator_pubkey || '\u2014')}</div></div>
+<div class="field"><div class="field-label">Counterparty</div><div class="field-value pubkey">${escHtml(r.counterparty_pubkey || '\u2014 (not joined)')}</div></div>
+<div class="field"><div class="field-label">Description</div><div class="field-value">${escHtml(r.description || '\u2014')}</div></div>
+<div class="field"><div class="field-label">Refund LN Address</div><div class="field-value">${escHtml(r.refund_ln_address || '\u2014')}</div></div>
+<div class="field"><div class="field-label">Payout LN Address</div><div class="field-value">${escHtml(r.payout_ln_address || '\u2014')}</div></div>
 <div class="field"><div class="field-label">Payout Successful</div><div class="field-value">${r.payout_successful ? 'Yes' : 'No'}</div></div>
-<div class="field"><div class="field-label">Invitation Token</div><div class="field-value"><code>${r.invitation_token || '\u2014'}</code></div></div>
-<div class="field"><div class="field-label">Release Decision</div><div class="field-value">${r.release_decision_type || '\u2014'}</div></div>
-<div class="field"><div class="field-label">Created</div><div class="field-value">${fmtDate(r.created_at)}</div></div>
-<div class="field"><div class="field-label">Updated</div><div class="field-value">${fmtDate(r.updated_at)}</div></div>
+<div class="field"><div class="field-label">Invitation Token</div><div class="field-value"><code>${escHtml(r.invitation_token || '\u2014')}</code></div></div>
+<div class="field"><div class="field-label">Release Decision</div><div class="field-value">${escHtml(r.release_decision_type || '\u2014')}</div></div>
+<div class="field"><div class="field-label">Created</div><div class="field-value">${escHtml(fmtDate(r.created_at))}</div></div>
+<div class="field"><div class="field-label">Updated</div><div class="field-value">${escHtml(fmtDate(r.updated_at))}</div></div>
 ${r.dispute_class ? `
-<div class="field"><div class="field-label">Dispute Class</div><div class="field-value">${renderLabel(DISPUTE_CLASSES, r.dispute_class)}</div></div>
-<div class="field"><div class="field-label">Dispute Opened By</div><div class="field-value pubkey">${r.dispute_opened_by || '\u2014'}</div></div>
-<div class="field"><div class="field-label">Dispute Opened</div><div class="field-value">${fmtDate(r.dispute_opened_at)}</div></div>
-<div class="field"><div class="field-label">Dispute Summary</div><div class="field-value">${r.dispute_summary || '\u2014'}</div></div>
+<div class="field"><div class="field-label">Dispute Class</div><div class="field-value">${escHtml(renderLabel(DISPUTE_CLASSES, r.dispute_class))}</div></div>
+<div class="field"><div class="field-label">Dispute Opened By</div><div class="field-value pubkey">${escHtml(r.dispute_opened_by || '\u2014')}</div></div>
+<div class="field"><div class="field-label">Dispute Opened</div><div class="field-value">${escHtml(fmtDate(r.dispute_opened_at))}</div></div>
+<div class="field"><div class="field-label">Dispute Summary</div><div class="field-value">${escHtml(r.dispute_summary || '\u2014')}</div></div>
 ${r.dispute_resolved_at ? `
-<div class="field"><div class="field-label">Outcome</div><div class="field-value">${r.state === 'released' ? 'Released to counterparty' : r.state === 'refunded' ? 'Refunded to funder(s)' : r.state}</div></div>
-<div class="field"><div class="field-label">Recipient</div><div class="field-value pubkey">${r.state === 'released' ? (r.counterparty_pubkey || '\u2014') : (r.creator_pubkey || '\u2014')}</div></div>
-<div class="field"><div class="field-label">Amount</div><div class="field-value">${r.amount_sats} sats</div></div>
+<div class="field"><div class="field-label">Outcome</div><div class="field-value">${escHtml(r.state === 'released' ? 'Released to counterparty' : r.state === 'refunded' ? 'Refunded to funder(s)' : r.state)}</div></div>
+<div class="field"><div class="field-label">Recipient</div><div class="field-value pubkey">${escHtml(r.state === 'released' ? (r.counterparty_pubkey || '\u2014') : (r.creator_pubkey || '\u2014'))}</div></div>
+<div class="field"><div class="field-label">Amount</div><div class="field-value">${escHtml(fmtSats(r.amount_sats))}</div></div>
 <div class="field"><div class="field-label">Payout Sent</div><div class="field-value">${r.payout_successful ? 'Yes' : 'No (pending)'}</div></div>
 ` : ''}
-<div class="field"><div class="field-label">Resolution Mode</div><div class="field-value">${r.dispute_resolution_mode ? renderLabel(RESOLUTION_MODES, r.dispute_resolution_mode) : '\u2014'}</div></div>
-<div class="field"><div class="field-label">Resolution Note</div><div class="field-value">${r.dispute_resolution_note || '\u2014'}</div></div>
-<div class="field"><div class="field-label">Resolved At</div><div class="field-value">${fmtDate(r.dispute_resolved_at)}</div></div>
+<div class="field"><div class="field-label">Resolution Mode</div><div class="field-value">${escHtml(r.dispute_resolution_mode ? renderLabel(RESOLUTION_MODES, r.dispute_resolution_mode) : '\u2014')}</div></div>
+<div class="field"><div class="field-label">Resolution Note</div><div class="field-value">${escHtml(r.dispute_resolution_note || '\u2014')}</div></div>
+<div class="field"><div class="field-label">Resolved At</div><div class="field-value">${escHtml(fmtDate(r.dispute_resolved_at))}</div></div>
 ` : ''}
+${renderPayouts(r.payouts)}
 
 <div class="actions">
-  ${['active','release_pending'].includes(r.state) ? `<button class="btn btn-danger" onclick="showDisputeForm('${r.escrow_id}')">File Dispute</button>` : ''}
-  ${r.state === 'disputed' && !r.dispute_resolved_at ? `<button class="btn btn-primary" onclick="showResolveForm('${r.escrow_id}')">Resolve Dispute</button>` : ''}
+  ${['active','release_pending'].includes(r.state) ? `<button class="btn btn-danger" onclick="showDisputeForm('${escHtml(r.escrow_id)}')">File Dispute</button>` : ''}
+  ${r.state === 'disputed' && !r.dispute_resolved_at ? `<button class="btn btn-primary" onclick="showResolveForm('${escHtml(r.escrow_id)}')">Resolve Dispute</button>` : ''}
+  ${['created','partially_funded'].includes(r.state) ? `<button class="btn btn-danger" onclick="cancelEscrow('${escHtml(r.escrow_id)}')">Cancel Escrow</button>` : ''}
+  ${terminal && !r.payout_successful && r.payouts && r.payouts.length > 0 ? `<button class="btn btn-primary" onclick="retryPayouts('${escHtml(r.escrow_id)}')">Retry Payouts</button>` : ''}
   <button class="btn" onclick="document.getElementById('detail-area').innerHTML=''; loadEscrows()">Close</button>
 </div>
 <div id="inline-form"></div>
@@ -517,16 +545,14 @@ function showResolveForm(escrowId) {
   const modeOpts = Object.entries(RESOLUTION_MODES).map(([k,v]) => `<option value="${k}">${v}</option>`).join('');
   document.getElementById('inline-form').innerHTML = `
 <div class="form-card"><h3>Resolve Dispute</h3>
-  <div class="form-group">
-    <label>Outcome</label>
-    <select id="rs-outcome">
-      <option value="release">Release funds to counterparty</option>
-      <option value="refund">Refund to creator (funder)</option>
-    </select>
-  </div>
+  <p style="font-size:0.78rem;color:var(--muted);margin-bottom:12px">Resolution is release/refund only. The mode determines the outcome and the on-chain state.</p>
   <div class="form-group">
     <label>Resolution Mode (PIP-03)</label>
-    <select id="rs-mode">${modeOpts}</select>
+    <select id="rs-mode" onchange="updateResolveOutcome()">${modeOpts}</select>
+  </div>
+  <div class="form-group">
+    <label>Implied Outcome</label>
+    <input id="rs-outcome" readonly value="refund">
   </div>
   <div class="form-group">
     <label>Resolution Note</label>
@@ -537,14 +563,23 @@ function showResolveForm(escrowId) {
     <button class="btn btn-sm" onclick="document.getElementById('inline-form').innerHTML=''">Cancel</button>
   </div>
 </div>`;
+  updateResolveOutcome();
 }
 window.showResolveForm = showResolveForm;
 
+function updateResolveOutcome() {
+  const mode = document.getElementById('rs-mode').value;
+  const out = document.getElementById('rs-outcome');
+  if (out) out.value = RESOLUTION_OUTCOMES[mode] || '';
+}
+window.updateResolveOutcome = updateResolveOutcome;
+
 async function resolveDispute(escrowId) {
   try {
+    const mode = document.getElementById('rs-mode').value;
     const body = {
-      outcome: document.getElementById('rs-outcome').value,
-      resolution_mode: document.getElementById('rs-mode').value,
+      outcome: RESOLUTION_OUTCOMES[mode],
+      resolution_mode: mode,
       note: document.getElementById('rs-note').value,
     };
     const r = await operatorFetch('POST', DR + '/disputes/' + escrowId + '/resolve', body);
@@ -553,6 +588,33 @@ async function resolveDispute(escrowId) {
   } catch(e) { toast(e.message, false); }
 }
 window.resolveDispute = resolveDispute;
+
+function showDisputesTab() {
+  hideDescriptorPanel();
+  activeFilter = 'disputed';
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.mode === 'disputes'));
+  loadEscrows();
+}
+window.showDisputesTab = showDisputesTab;
+
+async function cancelEscrow(escrowId) {
+  if (!confirm('Cancel this escrow and refund any funded contributions?')) return;
+  try {
+    const r = await operatorFetch('POST', DR + '/escrows/' + escrowId + '/cancel', {});
+    toast('Escrow canceled' + (r.payout_successful ? '' : ' (refunds pending)'), true);
+    showDetail(escrowId);
+  } catch(e) { toast(e.message, false); }
+}
+window.cancelEscrow = cancelEscrow;
+
+async function retryPayouts(escrowId) {
+  try {
+    const r = await operatorFetch('POST', DR + '/escrows/' + escrowId + '/payouts/retry', {});
+    toast(r.payout_successful ? 'All payouts sent' : 'Retry attempted; some payouts still pending', r.payout_successful);
+    showDetail(escrowId);
+  } catch(e) { toast(e.message, false); }
+}
+window.retryPayouts = retryPayouts;
 </script>
 </body>
 </html>
