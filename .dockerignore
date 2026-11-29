@@ -1,0 +1,12 @@
+node_modules
+npm-debug.log
+.env
+.env.local
+.git
+.gitignore
+*.md
+docs
+public/operator
+scripts/curl-auth.js
+src
+.kilo

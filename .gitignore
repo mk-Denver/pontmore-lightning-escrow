@@ -15,8 +15,9 @@ yarn-debug.log
 .env.development
 .env.test
 .env.production
+.env.docker
 
-# (We do NOT ignore .env.example, as we want that pushed to GitHub as a template)
+# (We do NOT ignore .env.example or .env.docker.example, as those are templates)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # OS GENERATED FILES
