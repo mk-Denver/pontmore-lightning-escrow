@@ -209,9 +209,10 @@
       },
       "CoordinationRootRequest": {
         "type": "object",
-        "required": ["event"],
+        "required": ["event", "descriptor_event"],
         "properties": {
-          "event": { "$ref": "#/components/schemas/NostrEvent", "description": "Signed kind 7300 coordination root event. Tags: p (participants/authorities), e (escrow descriptor, marker escrow-version), a (descriptor address, marker escrow). Content: { version: 2, profile, terms, expires_at, commitments? }." }
+          "event": { "$ref": "#/components/schemas/NostrEvent", "description": "Signed kind 7300 coordination root event. Tags: p (participants/authorities), e (escrow descriptor, marker escrow-version), a (descriptor address, marker escrow). Content: { version: 2, profile, terms, expires_at, commitments? }." },
+          "descriptor_event": { "$ref": "#/components/schemas/NostrEvent", "description": "Signed PIP-01 kind 30361 descriptor event referenced by the root's e/a tags. MUST match both tags, be signed by the bound core/escrow operator, be created at or before the root, and be selectable (unexpired) at the root's created_at." }
         }
       },
       "CoordinationRootResponse": {
@@ -219,7 +220,8 @@
         "required": ["coordination_id", "state", "profile", "valid"],
         "properties": {
           "coordination_id": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "The root event id (Nostr event id)" },
-          "state": { "type": "string", "enum": ["proposed"] },
+          "state": { "type": "string", "description": "Persisted coordination state (proposed, forked, or a later derived state if actions were already recorded)" },
+          "forked": { "type": "boolean" },
           "profile": { "type": "string", "description": "Coordination profile identifier (e.g. pontmore/swap@1)" },
           "valid": { "type": "boolean" }
         }
@@ -445,8 +447,10 @@
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoordinationRootRequest" } } } },
         "responses": {
           "200": { "description": "Coordination root accepted and stored", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoordinationRootResponse" } } } },
-          "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "400": { "description": "Validation error (root or referenced descriptor_event invalid)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "description": "The bound core/escrow pubkey or descriptor signer does not match this service's OPERATOR_PUBKEY", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "503": { "description": "Coordination database or OPERATOR_PUBKEY is not configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -460,7 +464,8 @@
           "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "description": "Coordination database is not configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -472,7 +477,8 @@
         "responses": {
           "200": { "description": "Coordination state", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoordinationStateResponse" } } } },
           "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "503": { "description": "Coordination database is not configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     }

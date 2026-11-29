@@ -239,9 +239,12 @@ function splitPlatformFee(totalFeeSats) {
  * The service refuses to start operation routes when false.
  *
  */
-function hasBackend() {
-  const hasDb = Boolean(config.SUPABASE_PROJECT_URL && config.SUPABASE_SERVICE_ROLE_KEY);
-  return Boolean(hasDb && config.BLINK_API_KEY);
+function hasDb() {
+  return Boolean(config.SUPABASE_PROJECT_URL && config.SUPABASE_SERVICE_ROLE_KEY);
 }
 
-module.exports = { config, calculatePlatformFee, getRoutingFeeSats, isLightningAddress, splitPlatformFee, hasBackend };
+function hasBackend() {
+  return Boolean(hasDb() && config.BLINK_API_KEY);
+}
+
+module.exports = { config, calculatePlatformFee, getRoutingFeeSats, isLightningAddress, splitPlatformFee, hasBackend, hasDb };

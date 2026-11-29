@@ -367,3 +367,91 @@ create trigger trg_coord_action_fork
 
 revoke all on function public.detect_coordination_fork() from public, anon, authenticated;
 grant execute on function public.detect_coordination_fork() to service_role;
+
+-- ============================================================================
+-- Atomic coordination action append
+--
+-- Inserts a validated action and advances the chain tip in ONE transaction,
+-- locking the root row. This closes the window where an action could be
+-- stored while the tip still points at its predecessor (which would strand
+-- the coordination and misclassify the next valid continuation as a fork).
+-- Returns a JSON status:
+--   ok        — action appended and tip advanced
+--   fork      — sibling action retained as evidence; root frozen
+--   forked    — coordination was already forked; action not stored
+--   duplicate — action_id already stored (replay)
+--   not_found — coordination root does not exist
+-- ============================================================================
+
+create or replace function public.append_coordination_action(
+    p_coordination_id text,
+    p_action_id       text,
+    p_event_pubkey    text,
+    p_created_at      timestamptz,
+    p_action_type     text,
+    p_prev_id         text,
+    p_content         jsonb,
+    p_data            jsonb,
+    p_raw_event       jsonb
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+    root_row public.coordination_roots%rowtype;
+begin
+    select * into root_row
+      from public.coordination_roots
+     where coordination_id = p_coordination_id
+     for update;
+
+    if not found then
+        return jsonb_build_object('status', 'not_found');
+    end if;
+
+    if root_row.forked then
+        return jsonb_build_object('status', 'forked');
+    end if;
+
+    begin
+        insert into public.coordination_actions (
+            action_id, coordination_id, event_pubkey, created_at,
+            action_type, prev_id, content, data, raw_event
+        ) values (
+            p_action_id, p_coordination_id, p_event_pubkey, p_created_at,
+            p_action_type, p_prev_id, p_content, p_data, p_raw_event
+        );
+    exception when unique_violation then
+        return jsonb_build_object('status', 'duplicate');
+    end;
+
+    -- The after-insert fork trigger may have marked this coordination forked
+    -- if a sibling action already shares this predecessor. Re-read the locked
+    -- row so we never advance the tip on a forked coordination.
+    select * into root_row
+      from public.coordination_roots
+     where coordination_id = p_coordination_id;
+
+    if root_row.forked then
+        return jsonb_build_object('status', 'fork');
+    end if;
+
+    if p_prev_id = coalesce(root_row.chain_tip, p_coordination_id) then
+        update public.coordination_roots
+           set chain_tip = p_action_id
+         where coordination_id = p_coordination_id;
+        return jsonb_build_object('status', 'ok', 'chain_tip', p_action_id);
+    end if;
+
+    -- Sibling that the trigger did not catch (defensive): retain it as
+    -- evidence and freeze. Never select a branch by arrival order.
+    update public.coordination_roots
+       set forked = true, state = 'forked'
+     where coordination_id = p_coordination_id;
+    return jsonb_build_object('status', 'fork');
+end;
+$$;
+
+revoke all on function public.append_coordination_action(text, text, text, timestamptz, text, text, jsonb, jsonb, jsonb) from public, anon, authenticated;
+grant execute on function public.append_coordination_action(text, text, text, timestamptz, text, text, jsonb, jsonb, jsonb) to service_role;

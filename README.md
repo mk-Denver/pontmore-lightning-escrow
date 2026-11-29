@@ -229,9 +229,11 @@ All protected routes live under `SERVICE_PATH_PREFIX` (default `/pontmore/v1`) a
 
 | Method | Path | Body | Description |
 | --- | --- | --- | --- |
-| `POST` | `/pontmore/v1/coordination/root` | `{ event: <kind 7300 Nostr event> }` | Submit a signed coordination root. Validates against `pontmore/swap@1`, stores it, returns the coordination id. |
-| `POST` | `/pontmore/v1/coordination/action` | `{ event: <kind 7301 Nostr event> }` | Submit a signed coordination action. Validates linkage, authorization, and kernel invariants; re-derives state. |
-| `GET` | `/pontmore/v1/coordination/:coordinationId` | — | Retrieve the derived coordination state by replaying the full chain. |
+| `POST` | `/pontmore/v1/coordination/root` | `{ event: <kind 7300 Nostr event>, descriptor_event: <kind 30361 Nostr event> }` | Submit a signed coordination root plus the PIP-01 descriptor it references. The descriptor is resolved and validated (signature, `e`/`a` identity, operator signer, created before the root, selectable at the root's `created_at`) before the root is stored. |
+| `POST` | `/pontmore/v1/coordination/action` | `{ event: <kind 7301 Nostr event> }` | Submit a signed coordination action. Validates linkage, authorization, and kernel invariants; re-derives state. Actions are appended and the chain tip advanced atomically. |
+| `GET` | `/pontmore/v1/coordination/:coordinationId` | — | Retrieve the derived coordination state by replaying the full chain. Forked coordinations return all retained sibling actions and no canonical branch. |
+
+Coordination routes need only the database (`SUPABASE_PROJECT_URL` / `SUPABASE_SERVICE_ROLE_KEY`) and `OPERATOR_PUBKEY`; a Blink API key is not required.
 
 ### Operator (NIP-98 + `OPERATOR_PUBKEY`)
 

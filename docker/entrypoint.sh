@@ -20,7 +20,7 @@ if [ -z "$OPERATOR_PUBKEY" ]; then
     const { schnorr } = require('@noble/curves/secp256k1');
     const priv = Buffer.from(process.env.OPERATOR_NSEC, 'hex');
     const pub = schnorr.getPublicKey(priv);
-    console.log(Buffer.from(pub).toString('hex').slice(2));
+    console.log(Buffer.from(pub).toString('hex'));
   ")
   export OPERATOR_PUBKEY
   echo "[entrypoint] OPERATOR_PUBKEY: $OPERATOR_PUBKEY"

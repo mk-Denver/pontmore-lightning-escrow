@@ -57,83 +57,27 @@ async function getRoot(coordinationId) {
 }
 
 /**
- * Store a validated coordination action event and atomically advance the
- * chain tip. The tip update is a compare-and-set: only advances if the
- * current tip matches the action's predecessor (prevId). If another action
- * already advanced the tip (concurrent submission), the update matches 0
- * rows — the caller treats this as a fork/concurrency error.
+ * Atomically append a validated coordination action and advance the chain tip
+ * via the append_coordination_action RPC. The insert and tip update happen in
+ * one database transaction, so a crash cannot strand the chain with a stored
+ * action that the tip does not reference. Returns the RPC status object:
+ *   { status: 'ok' | 'fork' | 'forked' | 'duplicate' | 'not_found', ... }
  */
-async function storeAction(actionEvent, parsed) {
+async function appendAction(actionEvent, parsed) {
   const db = supabase();
-  const { error } = await db.from('coordination_actions').insert({
-    action_id: actionEvent.id,
-    coordination_id: parsed.coordinationId,
-    event_pubkey: actionEvent.pubkey,
-    created_at: new Date(actionEvent.created_at * 1000).toISOString(),
-    action_type: parsed.actionType,
-    prev_id: parsed.prevId,
-    content: parsed.content,
-    data: parsed.data || null,
-    raw_event: actionEvent,
+  const { data, error } = await db.rpc('append_coordination_action', {
+    p_coordination_id: parsed.coordinationId,
+    p_action_id: actionEvent.id,
+    p_event_pubkey: actionEvent.pubkey,
+    p_created_at: new Date(actionEvent.created_at * 1000).toISOString(),
+    p_action_type: parsed.actionType,
+    p_prev_id: parsed.prevId,
+    p_content: parsed.content,
+    p_data: parsed.data || null,
+    p_raw_event: actionEvent,
   });
-  if (error?.code === '23505') {
-    throw new Error(`[coordination] duplicate action_id or (coordination_id, prev_id) — possible fork or replay`);
-  }
-  if (error) throw new Error(`[coordination] storeAction failed: ${error.message}`);
-
-  // Compare-and-set the chain tip: only advance if the current tip is the
-  // predecessor AND the root is not forked.
-  const { data: tipUpdate, error: updateErr } = await db.from('coordination_roots')
-    .update({ chain_tip: actionEvent.id })
-    .eq('coordination_id', parsed.coordinationId)
-    .eq('chain_tip', parsed.prevId)
-    .eq('forked', false)
-    .select('coordination_id')
-    .maybeSingle();
-  if (updateErr) throw new Error(`[coordination] chain tip update failed: ${updateErr.message}`);
-  if (!tipUpdate) {
-    // The tip didn't match — a concurrent action won the race, which is a
-    // fork. The action is stored (it is evidence of the fork) but the tip is
-    // not advanced. Mark the root forked so all further economic action is
-    // frozen (race-safe and idempotent).
-    const { error: forkErr } = await db.from('coordination_roots')
-      .update({ forked: true, state: 'forked' })
-      .eq('coordination_id', parsed.coordinationId)
-      .eq('forked', false);
-    if (forkErr) throw new Error(`[coordination] fork marking failed: ${forkErr.message}`);
-    throw new Error(`[coordination] chain tip was not at ${parsed.prevId}; concurrent action or fork detected`);
-  }
-}
-
-/**
- * Store an action that extends a non-tip predecessor. This is a fork: the
- * action is retained as evidence (PIP-02 requires keeping both siblings), the
- * chain tip is NOT advanced, and the coordination is frozen so no branch is
- * selected by arrival order.
- */
-async function storeForkAction(actionEvent, parsed) {
-  const db = supabase();
-  const { error } = await db.from('coordination_actions').insert({
-    action_id: actionEvent.id,
-    coordination_id: parsed.coordinationId,
-    event_pubkey: actionEvent.pubkey,
-    created_at: new Date(actionEvent.created_at * 1000).toISOString(),
-    action_type: parsed.actionType,
-    prev_id: parsed.prevId,
-    content: parsed.content,
-    data: parsed.data || null,
-    raw_event: actionEvent,
-  });
-  if (error?.code === '23505') {
-    throw new Error(`[coordination] duplicate action_id — replayed action`);
-  }
-  if (error) throw new Error(`[coordination] storeForkAction failed: ${error.message}`);
-
-  // Freeze the coordination. Never advance the tip to either fork branch.
-  const { error: forkErr } = await db.from('coordination_roots')
-    .update({ forked: true, state: 'forked' })
-    .eq('coordination_id', parsed.coordinationId);
-  if (forkErr) throw new Error(`[coordination] fork marking failed: ${forkErr.message}`);
+  if (error) throw new Error(`[coordination] appendAction failed: ${error.message}`);
+  return data || { status: 'not_found' };
 }
 
 /**
@@ -187,18 +131,20 @@ async function getOrderedChain(coordinationId) {
  */
 async function updateState(coordinationId, state) {
   const db = supabase();
-  const { error } = await db.from('coordination_roots')
+  const { data, error } = await db.from('coordination_roots')
     .update({ state })
     .eq('coordination_id', coordinationId)
-    .eq('forked', false);
+    .eq('forked', false)
+    .select('coordination_id, state, forked')
+    .maybeSingle();
   if (error) throw new Error(`[coordination] updateState failed: ${error.message}`);
+  return data ?? null;
 }
 
 module.exports = {
   storeRoot,
   getRoot,
-  storeAction,
-  storeForkAction,
+  appendAction,
   listActions,
   getOrderedChain,
   updateState,
