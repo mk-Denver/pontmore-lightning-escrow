@@ -11,6 +11,12 @@
 
 const { createClient } = require('@supabase/supabase-js');
 const { config } = require('../config/env');
+const {
+  validateDisputeClass,
+  validateSummary,
+  validateNote,
+  resolveOutcome,
+} = require('../lib/dispute');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Client (singleton, lazily created so config can load without a backend)
@@ -463,7 +469,9 @@ async function getSettledUnpaidEscrows() {
     .from('escrow_instances')
     .select('*')
     .eq('state', 'released')
-    .eq('payout_successful', false);
+    .eq('payout_successful', false)
+    .order('updated_at', { ascending: true })
+    .limit(50);
   if (error) throw new Error(`[supabase] getSettledUnpaidEscrows failed: ${error.message}`);
   return data ?? [];
 }
@@ -499,6 +507,11 @@ async function listEscrowInstances({ state, limit, offset } = {}) {
 }
 
 async function fileDispute(escrowId, { disputeClass, summary, openedBy }) {
+  const classError = validateDisputeClass(disputeClass);
+  if (classError) throw new ValidationError(classError);
+  const summaryError = validateSummary(summary);
+  if (summaryError) throw new ValidationError(summaryError);
+
   const escrow = await getEscrowInstance(escrowId);
   if (!['active', 'release_pending'].includes(escrow.state)) {
     throw new ValidationError(`disputes can only be filed on an active or release_pending escrow; escrow is ${escrow.state}`);
@@ -512,20 +525,114 @@ async function fileDispute(escrowId, { disputeClass, summary, openedBy }) {
 }
 
 async function resolveDispute(escrowId, { outcome, resolutionMode, note }) {
-  if (outcome === 'release') {
-    await transitionState(escrowId, 'disputed', 'released', {
-      dispute_resolution_mode: resolutionMode,
-      dispute_resolution_note: note ?? '',
-    });
-  } else if (outcome === 'refund') {
-    await transitionState(escrowId, 'disputed', 'refunded', {
-      dispute_resolution_mode: resolutionMode,
-      dispute_resolution_note: note ?? '',
-    });
-  } else {
-    throw new ValidationError(`outcome must be "release" or "refund", got "${outcome}"`);
-  }
+  const resolution = resolveOutcome({ outcome, resolutionMode });
+  if (!resolution.valid) throw new ValidationError(resolution.errors.join('; '));
+  const noteError = validateNote(note);
+  if (noteError) throw new ValidationError(noteError);
+
+  const newState = resolution.outcome === 'release' ? 'released' : 'refunded';
+  await transitionState(escrowId, 'disputed', newState, {
+    dispute_resolution_mode: resolution.mode,
+    dispute_resolution_note: note ?? '',
+  });
   return getEscrowInstance(escrowId);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Payout ledger
+//
+// Every operator-driven payout (dispute resolution, cancellation, retries) is
+// recorded here before it is sent. The (escrow_id, purpose, recipient_pubkey)
+// key makes retries idempotent: a payout is only claimed while it is not yet
+// sent and its lease has expired, so a crash or a duplicate request cannot pay
+// the same recipient twice.
+// ─────────────────────────────────────────────────────────────────────────────
+
+async function claimPayout({ escrowId, purpose, recipientPubkey, amountSats, lnAddress, leaseSeconds = 600 }) {
+  const db = supabase();
+  const { data, error } = await db.rpc('claim_payout', {
+    p_escrow_id: escrowId,
+    p_purpose: purpose,
+    p_recipient_pubkey: recipientPubkey,
+    p_amount_sats: amountSats,
+    p_ln_address: lnAddress ?? null,
+    p_lease_seconds: leaseSeconds,
+  });
+  if (error) throw new Error(`[supabase] claimPayout failed: ${error.message}`);
+  return Array.isArray(data) && data.length > 0 ? data[0] : null;
+}
+
+async function markPayoutSent(payoutId) {
+  const db = supabase();
+  const now = new Date().toISOString();
+  const { error } = await db
+    .from('escrow_payouts')
+    .update({ status: 'sent', sent_at: now, last_error: null, updated_at: now })
+    .eq('payout_id', payoutId);
+  if (error) throw new Error(`[supabase] markPayoutSent failed: ${error.message}`);
+}
+
+async function markPayoutFailed(payoutId, reason) {
+  const db = supabase();
+  const now = new Date().toISOString();
+  const { error } = await db
+    .from('escrow_payouts')
+    .update({
+      status: 'failed',
+      last_error: reason ? String(reason).slice(0, 1000) : null,
+      updated_at: now,
+    })
+    .eq('payout_id', payoutId);
+  if (error) console.error(`[supabase] markPayoutFailed failed: ${error.message}`);
+}
+
+async function getPayoutsForEscrow(escrowId) {
+  const db = supabase();
+  const { data, error } = await db
+    .from('escrow_payouts')
+    .select('*')
+    .eq('escrow_id', escrowId)
+    .order('created_at', { ascending: true });
+  if (error) throw new Error(`[supabase] getPayoutsForEscrow failed: ${error.message}`);
+  return data ?? [];
+}
+
+/**
+ * Ledger rows that are still owed and whose claim lease has expired (or was
+ * never claimed). Filtering happens in JS to avoid PostgREST timestamp syntax.
+ */
+async function listUnpaidPayouts(leaseSeconds = 600) {
+  const db = supabase();
+  const { data, error } = await db
+    .from('escrow_payouts')
+    .select('*')
+    .in('status', ['pending', 'failed'])
+    .order('created_at', { ascending: true });
+  if (error) throw new Error(`[supabase] listUnpaidPayouts failed: ${error.message}`);
+  const cutoff = Date.now() - leaseSeconds * 1000;
+  return (data ?? []).filter((row) => !row.claimed_at || new Date(row.claimed_at).getTime() < cutoff);
+}
+
+async function allPayoutsSent(escrowId) {
+  const rows = await getPayoutsForEscrow(escrowId);
+  return rows.length > 0 && rows.every((row) => row.status === 'sent');
+}
+
+/**
+ * Refunded/canceled escrows whose refunds were not fully confirmed. Used by the
+ * recovery job to retry per-funder refunds.
+ */
+async function getUnpaidRefundEscrows() {
+  const db = supabase();
+  const { data, error } = await db
+    .from('escrow_instances')
+    .select('*')
+    .in('state', ['refunded', 'canceled'])
+    .eq('payout_successful', false)
+    .order('updated_at', { ascending: true })
+    .limit(50);
+  if (error) throw new Error(`[supabase] getUnpaidRefundEscrows failed: ${error.message}`);
+  return data ?? [];
 }
 
 module.exports = {
@@ -549,9 +656,17 @@ module.exports = {
   claimPayoutAttempt,
   getSettledUnpaidEscrows,
   getExpiredPendingEscrows,
+  getUnpaidRefundEscrows,
   listEscrowInstances,
   fileDispute,
   resolveDispute,
+  // Payout ledger
+  claimPayout,
+  markPayoutSent,
+  markPayoutFailed,
+  getPayoutsForEscrow,
+  listUnpaidPayouts,
+  allPayoutsSent,
   // Funder-level operations (two-party per-funder invoices)
   getFunderRow,
   setFunderInvoice,

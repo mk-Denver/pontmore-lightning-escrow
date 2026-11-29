@@ -271,19 +271,51 @@ curl -s -X POST https://standalone-escrow.onrender.com/pontmore/v1/operator/disp
 Valid `dispute_class` values: `payment_not_received`, `payment_amount_mismatch`, `payout_not_sent`, `payout_amount_mismatch`, `escrow_funding_failure`, `conflicting_external_confirmations`, `fraud_or_impersonation_risk`, `timeout_and_abandonment`.
 
 ### Resolve a dispute
+Resolution is release/refund only. The `resolution_mode` determines the
+terminal outcome; `outcome` (if provided) must agree with the mode.
+
 ```bash
 curl -s -X POST https://standalone-escrow.onrender.com/pontmore/v1/operator/disputes/<ESCROW_ID>/resolve \
   -H 'Authorization: Nostr <base64-signed-event>' \
   -H 'Content-Type: application/json' \
   -d '{
-    "outcome": "release",
-    "resolution_mode": "confirm_customer_claim",
+    "resolution_mode": "confirm_agent_claim",
     "note": "Verified payment receipt from buyer"
   }' | jq
 ```
 
-`outcome`: `release` | `refund`.
-`resolution_mode`: `confirm_customer_claim`, `confirm_agent_claim`, `split_outcome`, `cancel_and_refund`, `escalate_manual_review`.
+`resolution_mode` → implied outcome:
+| mode | outcome |
+|---|---|
+| `confirm_customer_claim` | `refund` |
+| `confirm_agent_claim` | `release` |
+| `cancel_and_refund` | `refund` |
+
+Modes that would split funds or leave the escrow "under review"
+(`split_outcome`, `escalate_manual_review`) are not offered. Resolution
+payouts go through the idempotent `escrow_payouts` ledger; if a payout fails
+it is retried by the recovery job or via the retry endpoint below.
+
+### Cancel an expired escrow (operator)
+Cancels a `created` or `partially_funded` escrow past its funding deadline and
+refunds any funded contributions:
+```bash
+curl -s -X POST https://standalone-escrow.onrender.com/pontmore/v1/operator/escrows/<ESCROW_ID>/cancel \
+  -H 'Authorization: Nostr <base64-signed-event>' \
+  -H 'Content-Type: application/json' \
+  -d '{}' | jq
+```
+
+### Retry unsent payouts (operator)
+Retries pending/failed payouts for a terminal escrow (`released`, `refunded`,
+`canceled`) from the payout ledger. Refused for escrows with no ledger rows to
+avoid double-payment:
+```bash
+curl -s -X POST https://standalone-escrow.onrender.com/pontmore/v1/operator/escrows/<ESCROW_ID>/payouts/retry \
+  -H 'Authorization: Nostr <base64-signed-event>' \
+  -H 'Content-Type: application/json' \
+  -d '{}' | jq
+```
 
 ### Publish descriptor to Nostr
 ```bash

@@ -6,7 +6,9 @@
     "description": "Normative wire contract for pontmore_escrow_http_v1. Implements PIP-01 standalone service interface: create, funding_instructions, fund_status, release, refund, cancel. Authentication uses NIP-98 (nostr_http_auth). Funding is two-party (1_of_2 or 2_of_2): amount_sats is the principal contribution required from each participant; release pays the sum of funded contributions, excluding platform fees. A flat ROUTING_FEE_SATS routing fee is deducted upfront from each payout/refund and reported as routing_fee_sats / net_payout_sats. Payouts are supported only to Lightning Addresses (user@domain.tld); on-chain addresses are rejected."
   },
   "servers": [
-    { "url": "https://escrow.example.com/pontmore/v1" }
+    {
+      "url": "https://escrow.example.com/pontmore/v1"
+    }
   ],
   "components": {
     "securitySchemes": {
@@ -20,153 +22,550 @@
     "schemas": {
       "Error": {
         "type": "object",
-        "required": ["error"],
+        "required": [
+          "error"
+        ],
         "properties": {
-          "error": { "type": "string" }
+          "error": {
+            "type": "string"
+          }
         }
       },
       "CreateRequest": {
         "type": "object",
         "properties": {
-          "amount_sats": { "type": "integer", "minimum": 1, "description": "Principal contribution in satoshis required from each participant. Both participants contribute the same amount." },
-          "description": { "type": "string", "minLength": 1, "maxLength": 500 },
-          "refund_ln_address": { "type": "string", "description": "Lightning Address (user@domain.tld) for refund payout. On-chain addresses are not supported." },
-          "application_pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Optional hex application signer pubkey pinned to this escrow instance. When set, the application_signed_result release decision requires a valid signature from exactly this pubkey. Immutable after creation." },
-          "idempotency_key": { "type": "string", "description": "Correlation value for request deduplication only; does not authorize participant joining" },
-          "enrollment_token": { "type": "string", "description": "Single-use, signer-bound token for joining an existing escrow. Join requests require only this field." },
-          "funding_model": { "type": "string", "enum": ["1_of_2", "2_of_2"], "description": "Required two-party funding model. 1_of_2: one of two declared funders must fund. 2_of_2: both funders must fund." },
-          "funding_threshold": { "type": "integer", "minimum": 1, "description": "NOT a request field. Fixed by funding_model: 1 for 1_of_2, 2 for 2_of_2. Omit in requests." },
-          "participant_count": { "type": "integer", "minimum": 2, "description": "NOT a request field. Always 2 (two-party escrow). Omit in requests." }
+          "amount_sats": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Principal contribution in satoshis required from each participant. Both participants contribute the same amount."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "refund_ln_address": {
+            "type": "string",
+            "description": "Lightning Address (user@domain.tld) for refund payout. On-chain addresses are not supported."
+          },
+          "application_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Optional hex application signer pubkey pinned to this escrow instance. When set, the application_signed_result release decision requires a valid signature from exactly this pubkey. Immutable after creation."
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "Correlation value for request deduplication only; does not authorize participant joining"
+          },
+          "enrollment_token": {
+            "type": "string",
+            "description": "Single-use, signer-bound token for joining an existing escrow. Join requests require only this field."
+          },
+          "funding_model": {
+            "type": "string",
+            "enum": [
+              "1_of_2",
+              "2_of_2"
+            ],
+            "description": "Required two-party funding model. 1_of_2: one of two declared funders must fund. 2_of_2: both funders must fund."
+          },
+          "funding_threshold": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "NOT a request field. Fixed by funding_model: 1 for 1_of_2, 2 for 2_of_2. Omit in requests."
+          },
+          "participant_count": {
+            "type": "integer",
+            "minimum": 2,
+            "description": "NOT a request field. Always 2 (two-party escrow). Omit in requests."
+          }
         },
         "oneOf": [
-          { "required": ["enrollment_token"], "not": { "required": ["amount_sats", "funding_model", "funding_threshold", "participant_count"] } },
           {
-            "required": ["amount_sats", "funding_model"],
-            "not": { "anyOf": [{ "required": ["funding_threshold"] }, { "required": ["participant_count"] }] }
+            "required": [
+              "enrollment_token"
+            ],
+            "not": {
+              "required": [
+                "amount_sats",
+                "funding_model",
+                "funding_threshold",
+                "participant_count"
+              ]
+            }
+          },
+          {
+            "required": [
+              "amount_sats",
+              "funding_model"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "funding_threshold"
+                  ]
+                },
+                {
+                  "required": [
+                    "participant_count"
+                  ]
+                }
+              ]
+            }
           }
         ],
         "description": "The creator does not need to know counterparty public keys. The service issues one opaque enrollment token for the counterparty. A joining participant authenticates with NIP-98 and becomes bound to the token at redemption. funding_model must be 1_of_2 (one of two funders must fund) or 2_of_2 (both funders must fund). funding_threshold and participant_count are fixed by the model (2 participants)."
       },
       "CreateResponse": {
         "type": "object",
-        "required": ["escrow_id", "state", "creator_pubkey", "amount_sats", "funding_model", "enrollments", "funding_deadline"],
+        "required": [
+          "escrow_id",
+          "state",
+          "creator_pubkey",
+          "amount_sats",
+          "funding_model",
+          "enrollments",
+          "funding_deadline"
+        ],
         "properties": {
-          "escrow_id": { "type": "string", "format": "uuid" },
-          "state": { "type": "string", "enum": ["created"] },
-          "creator_pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "counterparty_pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$", "nullable": true },
-          "amount_sats": { "type": "integer", "description": "Principal contribution per participant." },
-          "platform_fee_sats": { "type": "integer" },
-          "application_pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$", "nullable": true, "description": "The application signer pubkey pinned to this instance, or null when none was set. Immutable after creation." },
-          "funding_model": { "type": "string", "enum": ["1_of_2", "2_of_2"] },
-          "funding_threshold": { "type": "integer", "nullable": true, "description": "Required funded participant count: 1 for 1_of_2, 2 for 2_of_2" },
-          "participant_count": { "type": "integer", "nullable": true, "description": "Total declared participants; always 2 (two-party escrow)" },
-          "funding_deadline": { "type": "string", "format": "date-time" },
-          "enrollments": { "type": "array", "items": { "type": "object", "required": ["enrollment_token"], "properties": { "enrollment_token": { "type": "string", "description": "Opaque, single-use token. The redeeming NIP-98 signer is bound to it at redemption." } } } }
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "created"
+            ]
+          },
+          "creator_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "counterparty_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "nullable": true
+          },
+          "amount_sats": {
+            "type": "integer",
+            "description": "Principal contribution per participant."
+          },
+          "platform_fee_sats": {
+            "type": "integer"
+          },
+          "application_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "nullable": true,
+            "description": "The application signer pubkey pinned to this instance, or null when none was set. Immutable after creation."
+          },
+          "funding_model": {
+            "type": "string",
+            "enum": [
+              "1_of_2",
+              "2_of_2"
+            ]
+          },
+          "funding_threshold": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Required funded participant count: 1 for 1_of_2, 2 for 2_of_2"
+          },
+          "participant_count": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Total declared participants; always 2 (two-party escrow)"
+          },
+          "funding_deadline": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "enrollments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "enrollment_token"
+              ],
+              "properties": {
+                "enrollment_token": {
+                  "type": "string",
+                  "description": "Opaque, single-use token. The redeeming NIP-98 signer is bound to it at redemption."
+                }
+              }
+            }
+          }
         }
       },
       "JoinResponse": {
         "type": "object",
-        "required": ["escrow_id", "state", "creator_pubkey", "counterparty_pubkey", "amount_sats", "funding_model"],
+        "required": [
+          "escrow_id",
+          "state",
+          "creator_pubkey",
+          "counterparty_pubkey",
+          "amount_sats",
+          "funding_model"
+        ],
         "properties": {
-          "escrow_id": { "type": "string", "format": "uuid" },
-          "state": { "type": "string", "enum": ["created", "partially_funded", "active"] },
-          "creator_pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "counterparty_pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "amount_sats": { "type": "integer", "description": "Principal contribution per participant." },
-          "platform_fee_sats": { "type": "integer" },
-          "application_pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$", "nullable": true, "description": "The application signer pubkey pinned to this instance, or null when none was set." },
-          "funding_model": { "type": "string", "enum": ["1_of_2", "2_of_2"] },
-          "funding_threshold": { "type": "integer", "nullable": true },
-          "participant_count": { "type": "integer", "nullable": true }
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "created",
+              "partially_funded",
+              "active"
+            ]
+          },
+          "creator_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "counterparty_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "amount_sats": {
+            "type": "integer",
+            "description": "Principal contribution per participant."
+          },
+          "platform_fee_sats": {
+            "type": "integer"
+          },
+          "application_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "nullable": true,
+            "description": "The application signer pubkey pinned to this instance, or null when none was set."
+          },
+          "funding_model": {
+            "type": "string",
+            "enum": [
+              "1_of_2",
+              "2_of_2"
+            ]
+          },
+          "funding_threshold": {
+            "type": "integer",
+            "nullable": true
+          },
+          "participant_count": {
+            "type": "integer",
+            "nullable": true
+          }
         }
       },
       "FundingInstructionsResponse": {
         "type": "object",
-        "required": ["escrow_id", "payment_hash", "payment_request", "amount_sats", "funding_model"],
+        "required": [
+          "escrow_id",
+          "payment_hash",
+          "payment_request",
+          "amount_sats",
+          "funding_model"
+        ],
         "properties": {
-          "escrow_id": { "type": "string", "format": "uuid" },
-          "funder_pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$", "nullable": true, "description": "The funder this invoice belongs to" },
-          "payment_hash": { "type": "string" },
-          "payment_request": { "type": "string", "description": "BOLT11 invoice the funder(s) must pay" },
-          "amount_sats": { "type": "integer", "description": "Total invoice amount including platform fee" },
-          "funding_model": { "type": "string", "enum": ["1_of_2", "2_of_2"] }
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "funder_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "nullable": true,
+            "description": "The funder this invoice belongs to"
+          },
+          "payment_hash": {
+            "type": "string"
+          },
+          "payment_request": {
+            "type": "string",
+            "description": "BOLT11 invoice the funder(s) must pay"
+          },
+          "amount_sats": {
+            "type": "integer",
+            "description": "Total invoice amount including platform fee"
+          },
+          "funding_model": {
+            "type": "string",
+            "enum": [
+              "1_of_2",
+              "2_of_2"
+            ]
+          }
         }
       },
       "FundStatusResponse": {
         "type": "object",
-        "required": ["escrow_id", "state", "funded", "funding_model"],
+        "required": [
+          "escrow_id",
+          "state",
+          "funded",
+          "funding_model"
+        ],
         "properties": {
-          "escrow_id": { "type": "string", "format": "uuid" },
-          "state": { "type": "string", "enum": ["created", "partially_funded", "active", "release_pending", "disputed", "released", "refunded", "canceled"] },
-          "funded": { "type": "boolean" },
-          "funding_model": { "type": "string", "enum": ["1_of_2", "2_of_2"] },
-          "invoice_status": { "type": "string", "nullable": true },
-          "funded_count": { "type": "integer", "nullable": true, "description": "Number of funded participants" },
-          "total_funders": { "type": "integer", "nullable": true, "description": "Total registered funders" },
-          "funding_threshold": { "type": "integer", "nullable": true, "description": "Required funded count to reach active (1 for 1_of_2, 2 for 2_of_2)" },
-          "my_funded": { "type": "boolean", "nullable": true, "description": "Whether the requesting funder's invoice is paid" },
-          "funder_status": { "type": "string", "nullable": true, "description": "Per-funder invoice state for the requesting participant. Possible values: no_invoice or expired." },
-          "application_pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$", "nullable": true, "description": "The application signer pubkey pinned to this instance, or null when none was set." }
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "created",
+              "partially_funded",
+              "active",
+              "release_pending",
+              "disputed",
+              "released",
+              "refunded",
+              "canceled"
+            ]
+          },
+          "funded": {
+            "type": "boolean"
+          },
+          "funding_model": {
+            "type": "string",
+            "enum": [
+              "1_of_2",
+              "2_of_2"
+            ]
+          },
+          "invoice_status": {
+            "type": "string",
+            "nullable": true
+          },
+          "funded_count": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Number of funded participants"
+          },
+          "total_funders": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Total registered funders"
+          },
+          "funding_threshold": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Required funded count to reach active (1 for 1_of_2, 2 for 2_of_2)"
+          },
+          "my_funded": {
+            "type": "boolean",
+            "nullable": true,
+            "description": "Whether the requesting funder's invoice is paid"
+          },
+          "funder_status": {
+            "type": "string",
+            "nullable": true,
+            "description": "Per-funder invoice state for the requesting participant. Possible values: no_invoice or expired."
+          },
+          "application_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "nullable": true,
+            "description": "The application signer pubkey pinned to this instance, or null when none was set."
+          }
         }
       },
       "SignatureEntry": {
         "type": "object",
-        "required": ["pubkey", "signature"],
+        "required": [
+          "pubkey",
+          "signature"
+        ],
         "properties": {
-          "pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "signature": { "type": "string", "pattern": "^[0-9a-f]{128}$", "description": "BIP-340 Schnorr signature over sha256 of the canonical message" }
+          "pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "signature": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{128}$",
+            "description": "BIP-340 Schnorr signature over sha256 of the canonical message"
+          }
         }
       },
       "ReleaseDecisionRequest": {
         "type": "object",
-        "required": ["release_decision", "recipient", "nonce", "timestamp", "signatures"],
+        "required": [
+          "release_decision",
+          "recipient",
+          "nonce",
+          "timestamp",
+          "signatures"
+        ],
         "properties": {
-          "release_decision": { "type": "string", "enum": ["mutual_consent", "operator_decision", "oracle_signature", "application_signed_result", "threshold_participant_signatures"] },
-          "recipient": { "type": "string", "description": "Release recipient: creator or counterparty. Refund uses creator because the service returns each funded contribution to its original funder.", "oneOf": [{ "enum": ["creator", "counterparty"] }, { "pattern": "^[0-9a-f]{64}$" }] },
-          "nonce": { "type": "string", "description": "Unique per decision; replay protection" },
-          "timestamp": { "type": "integer", "description": "Unix seconds" },
-          "result": { "type": "object", "nullable": true, "description": "Verifiable result payload (required for application_signed_result)" },
-          "threshold": { "type": "integer", "minimum": 1, "nullable": true, "description": "Required signature count for threshold_participant_signatures" },
-          "oracle_pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$", "nullable": true, "description": "Referenced oracle pubkey for oracle_signature" },
+          "release_decision": {
+            "type": "string",
+            "enum": [
+              "mutual_consent",
+              "operator_decision",
+              "oracle_signature",
+              "application_signed_result",
+              "threshold_participant_signatures"
+            ]
+          },
+          "recipient": {
+            "type": "string",
+            "description": "Release recipient: creator or counterparty. Refund uses creator because the service returns each funded contribution to its original funder.",
+            "oneOf": [
+              {
+                "enum": [
+                  "creator",
+                  "counterparty"
+                ]
+              },
+              {
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            ]
+          },
+          "nonce": {
+            "type": "string",
+            "description": "Unique per decision; replay protection"
+          },
+          "timestamp": {
+            "type": "integer",
+            "description": "Unix seconds"
+          },
+          "result": {
+            "type": "object",
+            "nullable": true,
+            "description": "Verifiable result payload (required for application_signed_result)"
+          },
+          "threshold": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true,
+            "description": "Required signature count for threshold_participant_signatures"
+          },
+          "oracle_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "nullable": true,
+            "description": "Referenced oracle pubkey for oracle_signature"
+          },
           "signatures": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/SignatureEntry" }
+            "items": {
+              "$ref": "#/components/schemas/SignatureEntry"
+            }
           }
         }
       },
       "ReleaseResponse": {
         "type": "object",
-        "required": ["escrow_id", "state", "recipient", "payout_sats", "payout"],
+        "required": [
+          "escrow_id",
+          "state",
+          "recipient",
+          "payout_sats",
+          "payout"
+        ],
         "properties": {
-          "escrow_id": { "type": "string", "format": "uuid" },
-          "state": { "type": "string", "enum": ["released"] },
-          "recipient": { "type": "string", "description": "creator or counterparty role" },
-          "payout_sats": { "type": "integer", "description": "Gross released principal: the sum of all funded participant contributions; platform fees are excluded. The flat routing fee is deducted from this before sending." },
-          "routing_fee_sats": { "type": "integer", "description": "Flat routing fee deducted upfront from payout_sats (ROUTING_FEE_SATS, constant per payout)." },
-          "net_payout_sats": { "type": "integer", "description": "Amount actually sent to the recipient: payout_sats - routing_fee_sats." },
-          "payout": { "type": "object" }
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "released"
+            ]
+          },
+          "recipient": {
+            "type": "string",
+            "description": "creator or counterparty role"
+          },
+          "payout_sats": {
+            "type": "integer",
+            "description": "Gross released principal: the sum of all funded participant contributions; platform fees are excluded. The flat routing fee is deducted from this before sending."
+          },
+          "routing_fee_sats": {
+            "type": "integer",
+            "description": "Flat routing fee deducted upfront from payout_sats (ROUTING_FEE_SATS, constant per payout)."
+          },
+          "net_payout_sats": {
+            "type": "integer",
+            "description": "Amount actually sent to the recipient: payout_sats - routing_fee_sats."
+          },
+          "payout": {
+            "type": "object"
+          }
         }
       },
       "RefundResponse": {
         "type": "object",
-        "required": ["escrow_id", "state", "recipient", "refund_sats", "payout"],
+        "required": [
+          "escrow_id",
+          "state",
+          "recipient",
+          "refund_sats",
+          "payout"
+        ],
         "properties": {
-          "escrow_id": { "type": "string", "format": "uuid" },
-          "state": { "type": "string", "enum": ["refunded"] },
-          "recipient": { "type": "string", "enum": ["creator"] },
-          "refund_sats": { "type": "integer", "description": "Gross refunded principal (sum of funded contributions). The routing fee is deducted per funder before sending." },
-          "refunds": { "type": "array", "items": { "type": "object" }, "description": "Per-funder refund results, each carrying refund_sats (gross), routing_fee_sats, net_refund_sats, and payout." },
-          "payout": { "type": "object" }
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "refunded"
+            ]
+          },
+          "recipient": {
+            "type": "string",
+            "enum": [
+              "creator"
+            ]
+          },
+          "refund_sats": {
+            "type": "integer",
+            "description": "Gross refunded principal (sum of funded contributions). The routing fee is deducted per funder before sending."
+          },
+          "refunds": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Per-funder refund results, each carrying refund_sats (gross), routing_fee_sats, net_refund_sats, and payout."
+          },
+          "payout": {
+            "type": "object"
+          }
         }
       },
       "CancelResponse": {
         "type": "object",
-        "required": ["escrow_id", "state"],
+        "required": [
+          "escrow_id",
+          "state"
+        ],
         "properties": {
-          "escrow_id": { "type": "string", "format": "uuid" },
-          "state": { "type": "string", "enum": ["canceled"] },
-          "refunds": { "type": "array", "items": { "type": "object" }, "description": "Refund results for participant sides funded before cancellation. Each carries refund_sats (gross), routing_fee_sats, net_refund_sats, and payout." }
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "canceled"
+            ]
+          },
+          "refunds": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Refund results for participant sides funded before cancellation. Each carries refund_sats (gross), routing_fee_sats, net_refund_sats, and payout."
+          }
         }
       },
       "CanonicalMessage": {
@@ -175,118 +574,827 @@
       },
       "DisputeRequest": {
         "type": "object",
-        "required": ["escrow_id", "dispute_class"],
+        "required": [
+          "escrow_id",
+          "dispute_class"
+        ],
         "properties": {
-          "escrow_id": { "type": "string", "format": "uuid" },
-          "dispute_class": { "type": "string", "enum": ["payment_not_received", "payment_amount_mismatch", "payout_not_sent", "payout_amount_mismatch", "escrow_funding_failure", "conflicting_external_confirmations", "fraud_or_impersonation_risk", "timeout_and_abandonment"], "description": "PIP-03 dispute class." },
-          "summary": { "type": "string", "description": "Human-readable dispute summary; evidence should be exchanged privately per PIP-03 disclosure rules." }
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "dispute_class": {
+            "type": "string",
+            "enum": [
+              "payment_not_received",
+              "payment_amount_mismatch",
+              "payout_not_sent",
+              "payout_amount_mismatch",
+              "escrow_funding_failure",
+              "conflicting_external_confirmations",
+              "fraud_or_impersonation_risk",
+              "timeout_and_abandonment"
+            ],
+            "description": "PIP-03 dispute class."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Human-readable dispute summary; evidence should be exchanged privately per PIP-03 disclosure rules."
+          }
         }
       },
       "DisputeResponse": {
         "type": "object",
-        "required": ["escrow_id", "state", "dispute_class", "dispute_opened_by", "dispute_opened_at"],
+        "required": [
+          "escrow_id",
+          "state",
+          "dispute_class",
+          "dispute_opened_by",
+          "dispute_opened_at"
+        ],
         "properties": {
-          "escrow_id": { "type": "string", "format": "uuid" },
-          "state": { "type": "string", "enum": ["disputed"] },
-          "dispute_class": { "type": "string" },
-          "dispute_opened_by": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "The bound participant pubkey that raised the dispute (identity confirmed via NIP-98)." },
-          "dispute_opened_at": { "type": "string", "format": "date-time" }
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "disputed"
+            ]
+          },
+          "dispute_class": {
+            "type": "string"
+          },
+          "dispute_opened_by": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The bound participant pubkey that raised the dispute (identity confirmed via NIP-98)."
+          },
+          "dispute_opened_at": {
+            "type": "string",
+            "format": "date-time"
+          }
         }
       },
       "NostrEvent": {
         "type": "object",
-        "required": ["id", "kind", "pubkey", "created_at", "tags", "content", "sig"],
+        "required": [
+          "id",
+          "kind",
+          "pubkey",
+          "created_at",
+          "tags",
+          "content",
+          "sig"
+        ],
         "description": "A signed Nostr event (NIP-01). PIP-02 uses kind 7300 for coordination roots and kind 7301 for actions.",
         "properties": {
-          "id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "kind": { "type": "integer" },
-          "pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "created_at": { "type": "integer", "description": "Unix seconds" },
-          "tags": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
-          "content": { "type": "string", "description": "JSON-serialized payload" },
-          "sig": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "kind": {
+            "type": "integer"
+          },
+          "pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Unix seconds"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "content": {
+            "type": "string",
+            "description": "JSON-serialized payload"
+          },
+          "sig": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{128}$"
+          }
         }
       },
       "CoordinationRootRequest": {
         "type": "object",
-        "required": ["event", "descriptor_event"],
+        "required": [
+          "event",
+          "descriptor_event"
+        ],
         "properties": {
-          "event": { "$ref": "#/components/schemas/NostrEvent", "description": "Signed kind 7300 coordination root event. Tags: p (participants/authorities), e (escrow descriptor, marker escrow-version), a (descriptor address, marker escrow). Content: { version: 2, profile, terms, expires_at, commitments? }." },
-          "descriptor_event": { "$ref": "#/components/schemas/NostrEvent", "description": "Signed PIP-01 kind 30361 descriptor event referenced by the root's e/a tags. MUST match both tags, be signed by the bound core/escrow operator, be created at or before the root, and be selectable (unexpired) at the root's created_at." }
+          "event": {
+            "$ref": "#/components/schemas/NostrEvent",
+            "description": "Signed kind 7300 coordination root event. Tags: p (participants/authorities), e (escrow descriptor, marker escrow-version), a (descriptor address, marker escrow). Content: { version: 2, profile, terms, expires_at, commitments? }."
+          },
+          "descriptor_event": {
+            "$ref": "#/components/schemas/NostrEvent",
+            "description": "Signed PIP-01 kind 30361 descriptor event referenced by the root's e/a tags. MUST match both tags, be signed by the bound core/escrow operator, be created at or before the root, and be selectable (unexpired) at the root's created_at."
+          }
         }
       },
       "CoordinationRootResponse": {
         "type": "object",
-        "required": ["coordination_id", "state", "profile", "valid"],
+        "required": [
+          "coordination_id",
+          "state",
+          "profile",
+          "valid"
+        ],
         "properties": {
-          "coordination_id": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "The root event id (Nostr event id)" },
-          "state": { "type": "string", "description": "Persisted coordination state (proposed, forked, or a later derived state if actions were already recorded)" },
-          "forked": { "type": "boolean" },
-          "profile": { "type": "string", "description": "Coordination profile identifier (e.g. pontmore/swap@1)" },
-          "valid": { "type": "boolean" }
+          "coordination_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The root event id (Nostr event id)"
+          },
+          "state": {
+            "type": "string",
+            "description": "Persisted coordination state (proposed, forked, or a later derived state if actions were already recorded)"
+          },
+          "forked": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Coordination profile identifier (e.g. pontmore/swap@1)"
+          },
+          "valid": {
+            "type": "boolean"
+          }
         }
       },
       "CoordinationActionRequest": {
         "type": "object",
-        "required": ["event"],
+        "required": [
+          "event"
+        ],
         "properties": {
-          "event": { "$ref": "#/components/schemas/NostrEvent", "description": "Signed kind 7301 coordination action event. Tags: e (root id, marker root), e (predecessor id, marker prev). Content: { version: 2, action, data? }." }
+          "event": {
+            "$ref": "#/components/schemas/NostrEvent",
+            "description": "Signed kind 7301 coordination action event. Tags: e (root id, marker root), e (predecessor id, marker prev). Content: { version: 2, action, data? }."
+          }
         }
       },
       "CoordinationActionResponse": {
         "type": "object",
-        "required": ["action_id", "action_type", "coordination_id", "state", "terminal"],
+        "required": [
+          "action_id",
+          "action_type",
+          "coordination_id",
+          "state",
+          "terminal"
+        ],
         "properties": {
-          "action_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "action_type": { "type": "string", "description": "Kernel (core/*) or profile action identifier" },
-          "coordination_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "state": { "type": "string", "description": "Derived coordination state after replaying the chain" },
-          "terminal": { "type": "boolean" },
-          "errors": { "type": "array", "items": { "type": "string" } }
+          "action_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "action_type": {
+            "type": "string",
+            "description": "Kernel (core/*) or profile action identifier"
+          },
+          "coordination_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "state": {
+            "type": "string",
+            "description": "Derived coordination state after replaying the chain"
+          },
+          "terminal": {
+            "type": "boolean"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       },
       "CoordinationStateResponse": {
         "type": "object",
-        "required": ["coordination_id", "state", "terminal", "forked", "profile"],
+        "required": [
+          "coordination_id",
+          "state",
+          "terminal",
+          "forked",
+          "profile"
+        ],
         "properties": {
-          "coordination_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "state": { "type": "string", "description": "Derived coordination state (proposed, accepted, secured, fiat_sent, fiat_confirmed, settlement_authorized, settled, refund_authorized, refunded, cancelled, expired, disputed, forked, invalid)" },
-          "terminal": { "type": "boolean" },
-          "forked": { "type": "boolean" },
-          "profile": { "type": "string" },
-          "root_event": { "$ref": "#/components/schemas/NostrEvent" },
-          "actions": { "type": "array", "items": { "type": "object", "properties": { "action_id": { "type": "string" }, "action_type": { "type": "string" }, "signer": { "type": "string" }, "created_at": { "type": "string" }, "data": { "type": "object" } } } },
-          "derived_history": { "type": "array", "items": { "type": "object" } },
-          "errors": { "type": "array", "items": { "type": "string" } }
+          "coordination_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "state": {
+            "type": "string",
+            "description": "Derived coordination state (proposed, accepted, secured, fiat_sent, fiat_confirmed, settlement_authorized, settled, refund_authorized, refunded, cancelled, expired, disputed, forked, invalid)"
+          },
+          "terminal": {
+            "type": "boolean"
+          },
+          "forked": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "root_event": {
+            "$ref": "#/components/schemas/NostrEvent"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action_id": {
+                  "type": "string"
+                },
+                "action_type": {
+                  "type": "string"
+                },
+                "signer": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "data": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "derived_history": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "OperatorEscrowState": {
+        "type": "string",
+        "enum": [
+          "created",
+          "partially_funded",
+          "active",
+          "release_pending",
+          "disputed",
+          "released",
+          "refunded",
+          "canceled"
+        ],
+        "description": "Escrow instance state. released/refunded/canceled are terminal; disputed is a non-canonical operator-layer state."
+      },
+      "PayoutLedgerEntry": {
+        "type": "object",
+        "required": [
+          "payout_id",
+          "escrow_id",
+          "purpose",
+          "recipient_pubkey",
+          "amount_sats",
+          "status"
+        ],
+        "properties": {
+          "payout_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "release",
+              "refund",
+              "cancel-refund"
+            ],
+            "description": "Why this payout exists."
+          },
+          "recipient_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "amount_sats": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Gross amount before the routing fee."
+          },
+          "ln_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Lightning Address the payout is sent to."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "sent",
+              "failed"
+            ]
+          },
+          "attempt_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "claimed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Active claim lease start; expires after the lease period."
+          },
+          "sent_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "OperatorEscrowSummary": {
+        "type": "object",
+        "required": [
+          "escrow_id",
+          "state",
+          "funding_model",
+          "creator_pubkey",
+          "amount_sats",
+          "payout_successful",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OperatorEscrowState"
+          },
+          "funding_model": {
+            "type": "string",
+            "enum": [
+              "1_of_2",
+              "2_of_2"
+            ]
+          },
+          "creator_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "counterparty_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "amount_sats": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "payout_successful": {
+            "type": "boolean"
+          },
+          "dispute_class": {
+            "type": "string",
+            "description": "Present when the escrow has a dispute."
+          },
+          "dispute_opened_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "dispute_resolution_mode": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "OperatorEscrowDetail": {
+        "type": "object",
+        "description": "Full escrow row (internal Blink payment fields stripped) plus the payout ledger for this escrow.",
+        "properties": {
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OperatorEscrowState"
+          },
+          "funding_model": {
+            "type": "string",
+            "enum": [
+              "1_of_2",
+              "2_of_2"
+            ]
+          },
+          "creator_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "counterparty_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "amount_sats": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "payout_ln_address": {
+            "type": "string",
+            "nullable": true
+          },
+          "refund_ln_address": {
+            "type": "string",
+            "nullable": true
+          },
+          "payout_successful": {
+            "type": "boolean"
+          },
+          "dispute_class": {
+            "type": "string"
+          },
+          "dispute_opened_by": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "dispute_opened_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "dispute_summary": {
+            "type": "string"
+          },
+          "dispute_resolution_mode": {
+            "type": "string"
+          },
+          "dispute_resolution_note": {
+            "type": "string"
+          },
+          "dispute_resolved_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "release_decision_type": {
+            "type": "string"
+          },
+          "payouts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PayoutLedgerEntry"
+            }
+          }
+        }
+      },
+      "OperatorFileDisputeRequest": {
+        "type": "object",
+        "required": [
+          "escrow_id",
+          "dispute_class"
+        ],
+        "properties": {
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "dispute_class": {
+            "type": "string",
+            "enum": [
+              "payment_not_received",
+              "payment_amount_mismatch",
+              "payout_not_sent",
+              "payout_amount_mismatch",
+              "escrow_funding_failure",
+              "conflicting_external_confirmations",
+              "fraud_or_impersonation_risk",
+              "timeout_and_abandonment"
+            ],
+            "description": "PIP-03 dispute class."
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        }
+      },
+      "OperatorDisputeResponse": {
+        "type": "object",
+        "required": [
+          "escrow_id",
+          "state",
+          "dispute_class",
+          "dispute_opened_by",
+          "dispute_opened_at"
+        ],
+        "properties": {
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "disputed"
+            ]
+          },
+          "dispute_class": {
+            "type": "string"
+          },
+          "dispute_opened_by": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The operator pubkey that filed the dispute."
+          },
+          "dispute_opened_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ResolveDisputeRequest": {
+        "type": "object",
+        "required": [
+          "resolution_mode"
+        ],
+        "properties": {
+          "resolution_mode": {
+            "type": "string",
+            "enum": [
+              "confirm_customer_claim",
+              "confirm_agent_claim",
+              "cancel_and_refund"
+            ],
+            "description": "PIP-03 resolution mode. Determines the terminal outcome: confirm_customer_claim -> refund, confirm_agent_claim -> release, cancel_and_refund -> refund."
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "release",
+              "refund"
+            ],
+            "description": "Optional explicit outcome; must agree with the resolution_mode."
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
+      },
+      "ResolveDisputeResponse": {
+        "type": "object",
+        "required": [
+          "escrow_id",
+          "state",
+          "payout_successful",
+          "payouts"
+        ],
+        "properties": {
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "released",
+              "refunded"
+            ]
+          },
+          "resolution_mode": {
+            "type": "string"
+          },
+          "resolved_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "payout_successful": {
+            "type": "boolean",
+            "description": "True only when every payout leg is sent (or there was nothing to pay)."
+          },
+          "payouts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PayoutLedgerEntry"
+            }
+          }
+        }
+      },
+      "OperatorRefundEntry": {
+        "type": "object",
+        "required": [
+          "purpose",
+          "recipient_pubkey",
+          "sats",
+          "status"
+        ],
+        "properties": {
+          "purpose": {
+            "type": "string"
+          },
+          "recipient_pubkey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "sats": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "sent",
+              "pending_bolt11"
+            ],
+            "description": "pending_bolt11 means no payment was sent (e.g. missing/invalid Lightning Address); the payout stays in the ledger for retry."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "OperatorPayoutRetryResponse": {
+        "type": "object",
+        "required": [
+          "escrow_id",
+          "state",
+          "payout_successful",
+          "payouts"
+        ],
+        "properties": {
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "$ref": "#/components/schemas/OperatorEscrowState"
+          },
+          "payout_successful": {
+            "type": "boolean"
+          },
+          "payouts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperatorRefundEntry"
+            }
+          }
+        }
+      },
+      "OperatorCancelResponse": {
+        "type": "object",
+        "required": [
+          "escrow_id",
+          "state",
+          "payout_successful",
+          "refunds"
+        ],
+        "properties": {
+          "escrow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "canceled"
+            ]
+          },
+          "payout_successful": {
+            "type": "boolean"
+          },
+          "refunds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperatorRefundEntry"
+            }
+          }
         }
       }
     },
     "responses": {
       "Unauthorized": {
         "description": "NIP-98 authentication failed",
-        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       },
       "Conflict": {
         "description": "State conflict or concurrent modification",
-        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       },
       "NotFound": {
         "description": "Escrow instance not found",
-        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     }
   },
-  "security": [{ "nostr_http_auth": [] }],
+  "security": [
+    {
+      "nostr_http_auth": []
+    }
+  ],
   "paths": {
     "/create": {
       "post": {
         "summary": "create",
         "description": "Open an escrow and bind the authenticated creator. No participant pubkeys are required at creation. The response issues one opaque, single-use enrollment token per future participant. A join request supplies enrollment_token and the authenticated NIP-98 signer becomes bound to that token and escrow. Idempotency is scoped to the authenticated creator and never authorizes enrollment.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateRequest" } } } },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Escrow instance created, or a participant enrolled", "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/CreateResponse" }, { "$ref": "#/components/schemas/JoinResponse" }] } } } },
-          "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "200": {
+            "description": "Escrow instance created, or a participant enrolled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/CreateResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/JoinResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
@@ -300,18 +1408,49 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["escrow_id"],
-                "properties": { "escrow_id": { "type": "string", "format": "uuid" } }
+                "required": [
+                  "escrow_id"
+                ],
+                "properties": {
+                  "escrow_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Funding instructions", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FundingInstructionsResponse" } } } },
-          "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "200": {
+            "description": "Funding instructions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FundingInstructionsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
         }
       }
     },
@@ -325,16 +1464,36 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["escrow_id"],
-                "properties": { "escrow_id": { "type": "string", "format": "uuid" } }
+                "required": [
+                  "escrow_id"
+                ],
+                "properties": {
+                  "escrow_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Funding status", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FundStatusResponse" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "200": {
+            "description": "Funding status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FundStatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       }
     },
@@ -348,21 +1507,53 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["escrow_id", "decision"],
+                "required": [
+                  "escrow_id",
+                  "decision"
+                ],
                 "properties": {
-                  "escrow_id": { "type": "string", "format": "uuid" },
-                  "decision": { "$ref": "#/components/schemas/ReleaseDecisionRequest" }
+                  "escrow_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "decision": {
+                    "$ref": "#/components/schemas/ReleaseDecisionRequest"
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Release accepted and payout executed or pending", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReleaseResponse" } } } },
-          "400": { "description": "Validation or decision-verification error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "200": {
+            "description": "Release accepted and payout executed or pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or decision-verification error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
         }
       }
     },
@@ -376,21 +1567,53 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["escrow_id", "decision"],
+                "required": [
+                  "escrow_id",
+                  "decision"
+                ],
                 "properties": {
-                  "escrow_id": { "type": "string", "format": "uuid" },
-                  "decision": { "$ref": "#/components/schemas/ReleaseDecisionRequest" }
+                  "escrow_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "decision": {
+                    "$ref": "#/components/schemas/ReleaseDecisionRequest"
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Refund accepted and payout executed or pending", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RefundResponse" } } } },
-          "400": { "description": "Validation or decision-verification error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "200": {
+            "description": "Refund accepted and payout executed or pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation or decision-verification error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
         }
       }
     },
@@ -404,18 +1627,49 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["escrow_id"],
-                "properties": { "escrow_id": { "type": "string", "format": "uuid" } }
+                "required": [
+                  "escrow_id"
+                ],
+                "properties": {
+                  "escrow_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Escrow cancelled", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CancelResponse" } } } },
-          "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "200": {
+            "description": "Escrow cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
         }
       }
     },
@@ -427,16 +1681,42 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/DisputeRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/DisputeRequest"
+              }
             }
           }
         },
         "responses": {
-          "200": { "description": "Dispute filed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DisputeResponse" } } } },
-          "400": { "description": "Validation error (e.g. escrow not active/release_pending, or caller is not a bound participant)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "200": {
+            "description": "Dispute filed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisputeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (e.g. escrow not active/release_pending, or caller is not a bound participant)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
         }
       }
     },
@@ -444,13 +1724,60 @@
       "post": {
         "summary": "coordination_root",
         "description": "Submit a signed PIP-02 coordination root event (Nostr kind 7300). The service validates the event against the pinned coordination profile (pontmore/swap@1) and stores it. The root event binds participants, authorities (core/escrow, core/resolver), the accepted escrow descriptor, and the coordination terms.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoordinationRootRequest" } } } },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CoordinationRootRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Coordination root accepted and stored", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoordinationRootResponse" } } } },
-          "400": { "description": "Validation error (root or referenced descriptor_event invalid)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "The bound core/escrow pubkey or descriptor signer does not match this service's OPERATOR_PUBKEY", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "503": { "description": "Coordination database or OPERATOR_PUBKEY is not configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "200": {
+            "description": "Coordination root accepted and stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoordinationRootResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (root or referenced descriptor_event invalid)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The bound core/escrow pubkey or descriptor signer does not match this service's OPERATOR_PUBKEY",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Coordination database or OPERATOR_PUBKEY is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -458,14 +1785,56 @@
       "post": {
         "summary": "coordination_action",
         "description": "Submit a signed PIP-02 coordination action event (Nostr kind 7301). The service validates the event's linkage (root + prev), signer authorization, and kernel invariants, stores it, and re-derives the coordination state by replaying the full chain.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoordinationActionRequest" } } } },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CoordinationActionRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": { "description": "Action accepted and chain state derived", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoordinationActionResponse" } } } },
-          "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "503": { "description": "Coordination database is not configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "200": {
+            "description": "Action accepted and chain state derived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoordinationActionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "description": "Coordination database is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -473,12 +1842,462 @@
       "get": {
         "summary": "coordination_state",
         "description": "Retrieve the current derived state of a PIP-02 coordination by replaying its validated root and action chain. Returns the state, terminal flag, fork status, action history, and any validation errors.",
-        "parameters": [{ "name": "coordinationId", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }],
+        "parameters": [
+          {
+            "name": "coordinationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
         "responses": {
-          "200": { "description": "Coordination state", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoordinationStateResponse" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "503": { "description": "Coordination database is not configured", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "200": {
+            "description": "Coordination state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoordinationStateResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Coordination database is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/operator/escrows": {
+      "get": {
+        "summary": "list escrow instances",
+        "description": "Lists escrow instances for the operator dashboard. Requires the authenticated NIP-98 pubkey to equal the configured OPERATOR_PUBKEY.",
+        "security": [
+          {
+            "nostr_http_auth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/OperatorEscrowState"
+            },
+            "description": "Filter by instance state."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Escrow instances",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OperatorEscrowSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The authenticated pubkey does not match OPERATOR_PUBKEY.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Backend not configured (SUPABASE_PROJECT_URL / SUPABASE_SERVICE_ROLE_KEY blank) or OPERATOR_PUBKEY unset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/operator/escrows/{escrowId}": {
+      "get": {
+        "summary": "escrow detail",
+        "description": "Full escrow row (internal payment fields stripped) plus the payout ledger. Operator only.",
+        "security": [
+          {
+            "nostr_http_auth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "escrowId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Escrow detail with payouts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorEscrowDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The authenticated pubkey does not match OPERATOR_PUBKEY.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Backend not configured (SUPABASE_PROJECT_URL / SUPABASE_SERVICE_ROLE_KEY blank) or OPERATOR_PUBKEY unset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/operator/disputes": {
+      "post": {
+        "summary": "file a dispute",
+        "description": "Operator-initiated dispute. Moves an active or release_pending escrow to disputed and records the PIP-03 dispute class, summary, and opener (the operator pubkey).",
+        "security": [
+          {
+            "nostr_http_auth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorFileDisputeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Dispute filed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorDisputeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (bad dispute_class/summary, escrow not active/release_pending).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The authenticated pubkey does not match OPERATOR_PUBKEY.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "description": "Backend not configured (SUPABASE_PROJECT_URL / SUPABASE_SERVICE_ROLE_KEY blank) or OPERATOR_PUBKEY unset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/operator/disputes/{escrowId}/resolve": {
+      "post": {
+        "summary": "resolve a dispute",
+        "description": "Resolves a disputed escrow. Release/refund only: the resolution mode determines the terminal outcome and the payout plan executes through the idempotent payout ledger. payout_successful is true only when every leg was sent; unsent legs remain in the ledger for retry.",
+        "security": [
+          {
+            "nostr_http_auth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "escrowId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveDisputeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Dispute resolved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveDisputeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (bad mode/outcome/note, escrow not disputed, or no bound counterparty for release).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The authenticated pubkey does not match OPERATOR_PUBKEY.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "description": "Backend not configured (SUPABASE_PROJECT_URL / SUPABASE_SERVICE_ROLE_KEY blank) or OPERATOR_PUBKEY unset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/operator/escrows/{escrowId}/cancel": {
+      "post": {
+        "summary": "cancel an escrow",
+        "description": "Cancels a created or partially_funded escrow (typically past its funding deadline) and refunds any funded contributions through the payout ledger. Active, release_pending, disputed, and terminal escrows are refused.",
+        "security": [
+          {
+            "nostr_http_auth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "escrowId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Escrow canceled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorCancelResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (escrow is active/disputed/terminal and cannot be canceled).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The authenticated pubkey does not match OPERATOR_PUBKEY.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "description": "Backend not configured (SUPABASE_PROJECT_URL / SUPABASE_SERVICE_ROLE_KEY blank) or OPERATOR_PUBKEY unset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/operator/escrows/{escrowId}/payouts/retry": {
+      "post": {
+        "summary": "retry unsent payouts",
+        "description": "Retries pending/failed payouts for a terminal escrow (released, refunded, canceled) from the payout ledger. Refused when the escrow has no ledger rows so pre-ledger escrows can never be double-paid.",
+        "security": [
+          {
+            "nostr_http_auth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "escrowId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Retry executed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorPayoutRetryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation error (escrow not terminal, or no ledger rows to retry).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The authenticated pubkey does not match OPERATOR_PUBKEY.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Backend not configured (SUPABASE_PROJECT_URL / SUPABASE_SERVICE_ROLE_KEY blank) or OPERATOR_PUBKEY unset.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -495,26 +2314,80 @@
       "canceled": "Canonical terminal. The instance was canceled before becoming active; any partially funded amounts were refunded."
     },
     "transitions": {
-      "created": ["created", "partially_funded", "active", "canceled"],
-      "partially_funded": ["partially_funded", "active", "canceled"],
-      "active": ["release_pending", "released", "refunded", "disputed"],
-      "release_pending": ["released", "refunded", "disputed"],
-      "disputed": ["released", "refunded"],
+      "created": [
+        "created",
+        "partially_funded",
+        "active",
+        "canceled"
+      ],
+      "partially_funded": [
+        "partially_funded",
+        "active",
+        "canceled"
+      ],
+      "active": [
+        "release_pending",
+        "released",
+        "refunded",
+        "disputed"
+      ],
+      "release_pending": [
+        "released",
+        "refunded",
+        "disputed"
+      ],
+      "disputed": [
+        "released",
+        "refunded"
+      ],
       "released": [],
       "refunded": [],
       "canceled": []
     },
     "operations_by_state": {
-      "created": ["create", "funding_instructions", "fund_status", "cancel"],
-      "partially_funded": ["funding_instructions", "fund_status", "cancel"],
-      "active": ["funding_instructions", "fund_status", "release", "refund"],
-      "release_pending": ["funding_instructions", "fund_status", "release", "refund"],
-      "disputed": ["fund_status", "release", "refund"],
-      "released": ["fund_status"],
-      "refunded": ["fund_status"],
-      "canceled": ["fund_status"]
+      "created": [
+        "create",
+        "funding_instructions",
+        "fund_status",
+        "cancel"
+      ],
+      "partially_funded": [
+        "funding_instructions",
+        "fund_status",
+        "cancel"
+      ],
+      "active": [
+        "funding_instructions",
+        "fund_status",
+        "release",
+        "refund"
+      ],
+      "release_pending": [
+        "funding_instructions",
+        "fund_status",
+        "release",
+        "refund"
+      ],
+      "disputed": [
+        "fund_status",
+        "release",
+        "refund"
+      ],
+      "released": [
+        "fund_status"
+      ],
+      "refunded": [
+        "fund_status"
+      ],
+      "canceled": [
+        "fund_status"
+      ]
     },
-    "terminal_states": ["released", "refunded", "canceled"],
+    "terminal_states": [
+      "released",
+      "refunded",
+      "canceled"
+    ],
     "notes": [
       "disputed is a non-canonical operator-added intermediate state, documented here as required by PIP-01. It does not relax the terminal-state invariants: once terminal, every mutating operation is rejected with a terminal-state error, and at most one terminal transition may succeed.",
       "cancel is valid in partially_funded only after funding_deadline; funded sides are refunded before the terminal canceled transition.",
@@ -523,7 +2396,7 @@
     ]
   },
   "x-pontmore-idempotency": {
-      "description": "The idempotency_key in create is scoped to the authenticated creator and deduplicates exact retries. It MUST NOT authorize participant joining. An exact retry returns the existing instance and any still-unredeemed enrollment tokens. Reusing the same key with a different amount, model, threshold, or participant count is rejected and does not mutate the existing instance.",
+    "description": "The idempotency_key in create is scoped to the authenticated creator and deduplicates exact retries. It MUST NOT authorize participant joining. An exact retry returns the existing instance and any still-unredeemed enrollment tokens. Reusing the same key with a different amount, model, threshold, or participant count is rejected and does not mutate the existing instance.",
     "shared_correlation_field": "idempotency_key"
   },
   "x-pontmore-funding-model": {
@@ -531,18 +2404,30 @@
     "models": {
       "1_of_2": {
         "description": "One of two declared funders must fund. The instance becomes active when either participant's invoice is paid. Release pays the single funded contribution. If both fund, release pays the sum.",
-        "wire_fields": { "funding_threshold": 1, "participant_count": 2 }
+        "wire_fields": {
+          "funding_threshold": 1,
+          "participant_count": 2
+        }
       },
       "2_of_2": {
         "description": "Both declared funders must fund. The instance becomes active only when both invoices are paid. Release pays 2 * amount_sats.",
-        "wire_fields": { "funding_threshold": 2, "participant_count": 2 }
+        "wire_fields": {
+          "funding_threshold": 2,
+          "participant_count": 2
+        }
       }
     }
   },
   "x-pontmore-release-decisions": {
     "canonical_message": "pontmore-escrow:v1:<escrow_id>:<action>:<recipient>:<result_hash>:<nonce>:<timestamp>",
-    "action_values": ["release", "refund"],
-    "recipient_values": ["creator", "counterparty"],
+    "action_values": [
+      "release",
+      "refund"
+    ],
+    "recipient_values": [
+      "creator",
+      "counterparty"
+    ],
     "formats": {
       "mutual_consent": "Release or refund authorized by all declared participants.",
       "operator_decision": "Release or refund authorized by the escrow operator as arbiter.",
@@ -552,15 +2437,28 @@
     }
   },
   "x-pontmore-timeouts": {
-    "funding_timeout": { "source": "funding_deadline", "fallback_resolution": "cancel_and_refund_funded_sides" },
-    "refund_trigger_timeout": { "fallback_resolution": "operator_decision" }
+    "funding_timeout": {
+      "source": "funding_deadline",
+      "fallback_resolution": "cancel_and_refund_funded_sides"
+    },
+    "refund_trigger_timeout": {
+      "fallback_resolution": "operator_decision"
+    }
   },
   "x-pontmore-schema-fetch": {
     "https_only": true,
     "redirect_limit": 5,
     "max_response_bytes": 1048576,
-    "allowed_content_types": ["application/json"],
+    "allowed_content_types": [
+      "application/json"
+    ],
     "reject_disallowed_network_destinations": true,
-    "disallowed": ["loopback", "private", "link-local", "multicast", "unspecified"]
+    "disallowed": [
+      "loopback",
+      "private",
+      "link-local",
+      "multicast",
+      "unspecified"
+    ]
   }
 }
