@@ -24,10 +24,11 @@ const path = require('path');
 const express = require('express');
 const cron = require('node-cron');
 
-const { config, hasBackend, hasDb, getRoutingFeeSats, isLightningAddress } = require('./config/env');
+const { config, hasBackend, hasDb } = require('./config/env');
 const { requireNostrAuth } = require('./lib/nostr-auth');
 const { decodeNsec } = require('./lib/nostr-keys');
 const escrow = require('./lib/escrow');
+const { resolveOutcome } = require('./lib/dispute');
 const { StateConflictError, NotFoundError, ValidationError } = require('./services/supabase');
 
 const {
@@ -38,8 +39,10 @@ const {
   setPayoutSuccessful,
   listFunders,
   transitionState,
+  getPayoutsForEscrow,
+  getUnpaidRefundEscrows,
+  getSettledUnpaidEscrows,
 } = require('./services/supabase');
-const blink = require('./services/blink');
 const pip01 = require('./lib/pip01');
 const pip02 = require('./lib/pip02');
 const swapProfile = require('./lib/swap-profile');
@@ -51,25 +54,83 @@ const WebSocket = require('ws');
 
 const NOSTR_RELAYS = ['wss://nos.lol', 'wss://relay.damus.io'];
 
-function payoutIdempotencyKey(escrowId, purpose, recipientPubkey) {
-  return `escrow-payout:${escrowId}:${purpose}:${recipientPubkey}`;
+// Send a payout through the idempotent ledger in lib/escrow.js. Returns the
+// ledger/blink status string; 'pending_bolt11' means no payment was sent.
+async function sendLightningPayout({ escrowId, purpose, recipientPubkey, lnAddress, amountSats }) {
+  const result = await escrow.executePayout(
+    { escrow_id: escrowId },
+    amountSats,
+    lnAddress,
+    recipientPubkey,
+    purpose
+  );
+  return result.status;
 }
 
-async function sendLightningPayout({ escrowId, purpose, recipientPubkey, lnAddress, amountSats }) {
-  if (!isLightningAddress(lnAddress)) {
-    throw new Error(`no valid Lightning Address for ${escrowId}; on-chain addresses are not supported`);
+function isHexPubkey(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+// Release pays one recipient: the decision recipient, or the counterparty.
+async function planReleasePayouts(row) {
+  const decision = row.release_decision_payload || {};
+  const recipient = decision.recipient || 'counterparty';
+  const recipientPubkey = isHexPubkey(recipient)
+    ? recipient
+    : recipient === 'creator'
+      ? row.creator_pubkey
+      : row.counterparty_pubkey;
+  if (!recipientPubkey) throw new ValidationError('no recipient pubkey bound for this escrow');
+
+  const funders = await listFunders(row.escrow_id);
+  const fundedSats = funders.filter((f) => f.funded).reduce((sum, f) => sum + f.amount_sats, 0);
+  const amountSats = Number.isInteger(decision.payout_sats) ? decision.payout_sats : fundedSats;
+  if (amountSats <= 0) throw new ValidationError('no funded principal is available for release');
+
+  const recipientFunder = funders.find((f) => f.funder_pubkey === recipientPubkey);
+  const lnAddress = recipientFunder?.payout_ln_address
+    || recipientFunder?.refund_ln_address
+    || row.payout_ln_address;
+  return [{ purpose: 'release', recipientPubkey, lnAddress, amountSats }];
+}
+
+// Refund/cancel pays each funded funder their contribution.
+async function planRefundPayouts(row, purpose) {
+  const funders = await listFunders(row.escrow_id);
+  return funders.filter((f) => f.funded).map((f) => ({
+    purpose,
+    recipientPubkey: f.funder_pubkey,
+    lnAddress:    f.refund_ln_address,
+    amountSats:   f.amount_sats,
+  }));
+}
+
+// Execute a payout plan and mark the escrow paid only when every leg is sent.
+async function executePayoutPlan(escrowId, plans) {
+  const results = [];
+  for (const plan of plans) {
+    try {
+      const status = await sendLightningPayout({ escrowId, ...plan });
+      results.push({
+        purpose:          plan.purpose,
+        recipient_pubkey: plan.recipientPubkey,
+        sats:             plan.amountSats,
+        status:           status === 'pending_bolt11' ? 'pending_bolt11' : 'sent',
+      });
+    } catch (err) {
+      results.push({
+        purpose:          plan.purpose,
+        recipient_pubkey: plan.recipientPubkey,
+        sats:             plan.amountSats,
+        status:           'pending_bolt11',
+        reason:           err.message,
+      });
+    }
   }
-  const routingFeeSats = getRoutingFeeSats();
-  const netSats = amountSats - routingFeeSats;
-  if (netSats < 1) {
-    throw new Error(`routing fee (${routingFeeSats}) consumes entire payout (${amountSats}) for ${escrowId}`);
+  if (results.every((result) => result.status === 'sent')) {
+    await setPayoutSuccessful(escrowId);
   }
-  await blink.payToLightningAddress({
-    lnAddress,
-    amountSats: netSats,
-  });
-  console.log(`[payout] ${escrowId} ${purpose}: gross=${amountSats} fee=${routingFeeSats} net=${netSats}`);
-  return true;
+  return results;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -317,6 +378,7 @@ app.get(path.join(PREFIX, 'operator', 'escrows', ':escrowId'), requireBackend, r
     const r = await getEscrowInstance(req.params.escrowId);
     // Strip internal payment fields from public listing
     const { blink_payment_hash, blink_payment_request, ...safe } = r;
+    safe.payouts = await getPayoutsForEscrow(r.escrow_id);
     res.json(safe);
   } catch (err) {
     handleError(res, err);
@@ -325,16 +387,17 @@ app.get(path.join(PREFIX, 'operator', 'escrows', ':escrowId'), requireBackend, r
 
 app.post(path.join(PREFIX, 'operator', 'disputes'), requireBackend, requireNostrAuth, requireOperator, async (req, res) => {
   try {
-    const result = await fileDispute({
-      escrowId:     req.body.escrow_id,
-      authPubkey:   req.authPubkey,
+    if (!req.body.escrow_id) throw new ValidationError('escrow_id is required');
+    const result = await fileDispute(req.body.escrow_id, {
       disputeClass: req.body.dispute_class,
       summary:      req.body.summary,
+      openedBy:     req.authPubkey,
     });
     res.json({
       escrow_id:      result.escrow_id,
       state:          result.state,
       dispute_class:  result.dispute_class,
+      dispute_opened_by: result.dispute_opened_by,
       dispute_opened_at: result.dispute_opened_at,
     });
   } catch (err) {
@@ -347,8 +410,14 @@ app.post(path.join(PREFIX, 'operator', 'disputes', ':escrowId', 'resolve'), requ
     const escrowId = req.params.escrowId;
     const { outcome, resolution_mode, note } = req.body;
 
-    const escrow = await getEscrowInstance(escrowId);
-    if (escrow.state !== 'disputed') throw new ValidationError(`escrow is ${escrow.state}, not disputed`);
+    const resolution = resolveOutcome({ outcome, resolutionMode: resolution_mode });
+    if (!resolution.valid) throw new ValidationError(resolution.errors.join('; '));
+
+    const row = await getEscrowInstance(escrowId);
+    if (row.state !== 'disputed') throw new ValidationError(`escrow is ${row.state}, not disputed`);
+    if (resolution.outcome === 'release' && !row.counterparty_pubkey) {
+      throw new ValidationError('cannot release: escrow has no bound counterparty');
+    }
 
     const resolved = await resolveDispute(escrowId, {
       outcome,
@@ -356,55 +425,21 @@ app.post(path.join(PREFIX, 'operator', 'disputes', ':escrowId', 'resolve'), requ
       note,
     });
 
-    const payouts = [];
-    if (outcome === 'release') {
-      // Prefer the recipient funder's payout_ln_address from escrow_funders.
-      const funders = await listFunders(escrowId);
-      const recipientPubkey = escrow.counterparty_pubkey;
-      const recipientFunder = funders.find((f) => f.funder_pubkey === recipientPubkey);
-      const addr = recipientFunder?.payout_ln_address || recipientFunder?.refund_ln_address || escrow.payout_ln_address;
-      payouts.push({
-        recipient_pubkey: recipientPubkey,
-        sats: funders.filter((f) => f.funded).reduce((sum, f) => sum + f.amount_sats, 0),
-        address: addr,
-      });
-    } else if (outcome === 'refund') {
-      const funders = await listFunders(escrowId);
-      for (const f of funders.filter((row) => row.funded)) {
-        payouts.push({ recipient_pubkey: f.funder_pubkey, sats: f.amount_sats, address: f.refund_ln_address });
-      }
-    }
+    const plans = resolution.outcome === 'release'
+      ? await planReleasePayouts(resolved)
+      : await planRefundPayouts(resolved, 'refund');
+    const payoutResults = await executePayoutPlan(escrowId, plans);
 
-    const payoutResults = [];
-    for (const p of payouts) {
-      if (!p.address || !p.address.includes('@')) {
-        payoutResults.push({ recipient_pubkey: p.recipient_pubkey, sats: p.sats, status: 'pending_bolt11', reason: 'no payout_ln_address on file' });
-        continue;
-      }
-      try {
-        await sendLightningPayout({
-          escrowId,
-          purpose: outcome === 'release' ? 'release' : 'refund',
-          recipientPubkey: p.recipient_pubkey,
-          lnAddress: p.address,
-          amountSats: p.sats,
-        });
-        payoutResults.push({ recipient_pubkey: p.recipient_pubkey, sats: p.sats, status: 'sent' });
-      } catch (err) {
-        payoutResults.push({ recipient_pubkey: p.recipient_pubkey, sats: p.sats, status: 'pending_bolt11', reason: err.message });
-      }
-    }
-    if (payoutResults.length > 0 && payoutResults.every((result) => result.status === 'sent')) {
-      await setPayoutSuccessful(escrowId);
-    }
-
+    // Re-read so payout_successful reflects the ledger write, not the stale
+    // row returned by the state transition.
+    const final = await getEscrowInstance(escrowId);
     res.json({
-      escrow_id:        resolved.escrow_id,
-      state:            resolved.state,
-      resolution_mode:  resolved.dispute_resolution_mode,
-      resolved_at:      resolved.dispute_resolved_at,
-      payout_successful: resolved.payout_successful,
-      payouts:          payoutResults,
+      escrow_id:         final.escrow_id,
+      state:             final.state,
+      resolution_mode:   final.dispute_resolution_mode,
+      resolved_at:       final.dispute_resolved_at,
+      payout_successful: final.payout_successful,
+      payouts:           payoutResults,
     });
   } catch (err) {
     handleError(res, err);
@@ -412,41 +447,65 @@ app.post(path.join(PREFIX, 'operator', 'disputes', ':escrowId', 'resolve'), requ
 });
 
 // Cancel an expired or abandoned escrow. Only callable by the operator.
-// Refunds any funded contributions before canceling.
+// Moves the escrow to canceled first, then refunds funded contributions. If a
+// refund fails the escrow stays canceled and the recovery job (or the payout
+// retry endpoint) finishes it from the ledger.
 app.post(path.join(PREFIX, 'operator', 'escrows', ':escrowId', 'cancel'), requireBackend, requireNostrAuth, requireOperator, async (req, res) => {
   try {
     const escrowId = req.params.escrowId;
-    const escrow = await getEscrowInstance(escrowId);
+    const row = await getEscrowInstance(escrowId);
 
-    if (['released', 'refunded', 'canceled'].includes(escrow.state)) {
-      throw new ValidationError(`escrow is already terminal (${escrow.state})`);
+    if (['released', 'refunded', 'canceled'].includes(row.state)) {
+      throw new ValidationError(`escrow is already terminal (${row.state})`);
     }
-    if (['active', 'release_pending', 'disputed'].includes(escrow.state)) {
+    if (['active', 'release_pending', 'disputed'].includes(row.state)) {
       throw new ValidationError('cannot cancel an active escrow; use refund with a valid decision');
     }
 
-    const refunds = [];
-    const funders = await listFunders(escrowId);
-    for (const funder of funders.filter((row) => row.funded)) {
-      try {
-        await sendLightningPayout({
-          escrowId,
-          purpose: 'cancel-refund',
-          recipientPubkey: funder.funder_pubkey,
-          lnAddress: funder.refund_ln_address,
-          amountSats: funder.amount_sats,
-        });
-        refunds.push({ funder_pubkey: funder.funder_pubkey, refund_sats: funder.amount_sats, status: 'sent' });
-      } catch (err) {
-        refunds.push({ funder_pubkey: funder.funder_pubkey, refund_sats: funder.amount_sats, status: 'pending_bolt11', reason: err.message });
-      }
-    }
-    await transitionState(escrowId, escrow.state, 'canceled');
-    if (refunds.length > 0 && refunds.every((r) => r.status === 'sent')) {
-      await setPayoutSuccessful(escrowId);
+    await transitionState(escrowId, row.state, 'canceled');
+    const plans = await planRefundPayouts(row, 'cancel-refund');
+    const refunds = await executePayoutPlan(escrowId, plans);
+    const final = await getEscrowInstance(escrowId);
+
+    res.json({
+      escrow_id:         escrowId,
+      state:             'canceled',
+      payout_successful: final.payout_successful,
+      refunds,
+    });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// Retry any unsent payouts for a terminal escrow. Only ledger-tracked payouts
+// are retried, so an escrow created before the ledger existed is refused
+// rather than risking a double-payment.
+app.post(path.join(PREFIX, 'operator', 'escrows', ':escrowId', 'payouts', 'retry'), requireBackend, requireNostrAuth, requireOperator, async (req, res) => {
+  try {
+    const escrowId = req.params.escrowId;
+    const row = await getEscrowInstance(escrowId);
+    if (!['released', 'refunded', 'canceled'].includes(row.state)) {
+      throw new ValidationError(`payout retry requires a terminal escrow; escrow is ${row.state}`);
     }
 
-    res.json({ escrow_id: escrowId, state: 'canceled', refunds });
+    const ledger = await getPayoutsForEscrow(escrowId);
+    if (ledger.length === 0) {
+      throw new ValidationError('no payout ledger rows for this escrow; refusing to retry to avoid a double-payment');
+    }
+
+    const plans = row.state === 'released'
+      ? await planReleasePayouts(row)
+      : await planRefundPayouts(row, row.state === 'canceled' ? 'cancel-refund' : 'refund');
+    const payouts = await executePayoutPlan(escrowId, plans);
+    const final = await getEscrowInstance(escrowId);
+
+    res.json({
+      escrow_id:         escrowId,
+      state:             final.state,
+      payout_successful: final.payout_successful,
+      payouts,
+    });
   } catch (err) {
     handleError(res, err);
   }
@@ -931,37 +990,42 @@ app.use((req, res) => res.status(404).json({ error: 'not found' }));
 
 async function recoverPendingPayouts() {
   if (!hasBackend()) return;
-  const { getSettledUnpaidEscrows } = require('./services/supabase');
-  let pending;
-  try { pending = await getSettledUnpaidEscrows(); }
-  catch (err) { return console.error('[recovery] query failed:', err.message); }
-  if (!pending.length) return console.log('[recovery] no pending payouts.');
 
-  for (const row of pending) {
-    const decision = row.release_decision_payload || {};
-    const recipient = decision.recipient || 'counterparty';
-    const recipientPubkey = /^[0-9a-f]{64}$/.test(recipient)
-      ? recipient
-      : recipient === 'creator'
-        ? row.creator_pubkey
-        : row.counterparty_pubkey;
-    const payoutSats = Number.isInteger(decision.payout_sats) ? decision.payout_sats : row.amount_sats;
-    let addr = recipient === 'creator' ? row.refund_ln_address : row.payout_ln_address;
-    const recipientFunder = (await listFunders(row.escrow_id)).find((funder) => funder.funder_pubkey === recipientPubkey);
-    addr = recipientFunder?.payout_ln_address || recipientFunder?.refund_ln_address || addr;
-    if (!addr) continue;
+  let released;
+  let refunded;
+  try {
+    [released, refunded] = await Promise.all([
+      getSettledUnpaidEscrows(),
+      getUnpaidRefundEscrows(),
+    ]);
+  } catch (err) {
+    return console.error('[recovery] query failed:', err.message);
+  }
+
+  // Released escrows may predate the ledger; retry them the legacy way. The
+  // ledger still prevents duplicate sends for rows created after this deploy.
+  for (const row of released) {
     try {
-      await sendLightningPayout({
-        escrowId: row.escrow_id,
-        purpose: 'release',
-        recipientPubkey,
-        lnAddress: addr,
-        amountSats: payoutSats,
-      });
-      await setPayoutSuccessful(row.escrow_id);
-      console.log(`[recovery] payout settled for ${row.escrow_id}`);
+      const plans = await planReleasePayouts(row);
+      await executePayoutPlan(row.escrow_id, plans);
+      console.log(`[recovery] release payout settled for ${row.escrow_id}`);
     } catch (err) {
-      console.warn(`[recovery] payout failed for ${row.escrow_id}: ${err.message}`);
+      console.warn(`[recovery] release payout failed for ${row.escrow_id}: ${err.message}`);
+    }
+  }
+
+  // Refunded/canceled escrows are only retried when ledger rows exist. Without
+  // a ledger we cannot tell which funders were already paid, so a blind retry
+  // could double-pay.
+  for (const row of refunded) {
+    try {
+      const ledger = await getPayoutsForEscrow(row.escrow_id);
+      if (ledger.length === 0) continue;
+      const plans = await planRefundPayouts(row, row.state === 'canceled' ? 'cancel-refund' : 'refund');
+      await executePayoutPlan(row.escrow_id, plans);
+      console.log(`[recovery] refund payout settled for ${row.escrow_id}`);
+    } catch (err) {
+      console.warn(`[recovery] refund payout failed for ${row.escrow_id}: ${err.message}`);
     }
   }
 }
@@ -1003,6 +1067,7 @@ async function init() {
       console.warn(`[startup] Backend init failed: ${err.message}`);
     }
 
+    cron.schedule('*/5 * * * *', recoverPendingPayouts);
     cron.schedule('0 0 * * *', cleanupZombieEscrows);
     console.log('[startup] Cron jobs scheduled.');
   } else {

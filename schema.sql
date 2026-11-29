@@ -7,7 +7,15 @@
 -- Dispute fields and operator-layer columns are included for the operator UI
 -- (PIP-03 dispute classes / resolution modes). These are operator-layer
 -- overlays, not canonical public protocol state.
+--
+-- SAFETY: This script is idempotent and additive. Legacy data normalization is
+-- targeted with explicit WHERE clauses so it only rewrites rows that need it.
+-- Destructive DDL (DROP INDEX/CONSTRAINT/TRIGGER) only replaces objects that
+-- this script immediately recreates, and the whole script runs in a single
+-- transaction so a failure cannot leave a half-applied swap behind.
 -- ============================================================================
+
+begin;
 
 create table if not exists public.escrow_instances (
     escrow_id                  uuid        primary key default gen_random_uuid(),
@@ -66,6 +74,7 @@ create unique index idx_escrow_creator_idempotency
 alter table public.escrow_instances alter column state set default 'created';
 alter table public.escrow_instances add column if not exists payout_claimed_at timestamptz;
 alter table public.escrow_instances add column if not exists application_pubkey text;
+-- Normalize only legacy uppercase states; already-canonical rows are untouched.
 update public.escrow_instances set state = case state
     when 'CREATED' then 'created'
     when 'PENDING_FUNDING' then 'created'
@@ -74,9 +83,11 @@ update public.escrow_instances set state = case state
     when 'SETTLED' then 'released'
     when 'CANCELLED' then 'canceled'
     else state
-end;
+end
+ where state in ('CREATED', 'PENDING_FUNDING', 'FUNDED', 'DISPUTED', 'SETTLED', 'CANCELLED');
 update public.escrow_instances set funding_model = 'm_of_n' where funding_model = 'n_of_m';
 -- Migrate legacy funding models to the two-party 1_of_2 / 2_of_2 set (PIP-01).
+-- Scoped to legacy values so canonical rows are never rewritten.
 update public.escrow_instances
    set participant_count = 2,
        funding_model = case funding_model
@@ -84,14 +95,19 @@ update public.escrow_instances
            when 'single_funder'  then '1_of_2'
            when 'm_of_n'         then case when funding_threshold >= 2 then '2_of_2' else '1_of_2' end
            else funding_model
-       end;
+       end
+ where funding_model in ('two_party', 'single_funder', 'm_of_n');
 update public.escrow_instances
    set funding_threshold = case funding_model when '2_of_2' then 2 else 1 end
  where funding_threshold is null or funding_threshold not in (1, 2);
 alter table public.escrow_instances drop constraint if exists escrow_instances_funding_model_check;
+-- Add as NOT VALID first so the existing table is not fully locked while the
+-- constraint is introduced, then validate in the same transaction.
 alter table public.escrow_instances
     add constraint escrow_instances_funding_model_check
-    check (funding_model in ('1_of_2', '2_of_2'));
+    check (funding_model in ('1_of_2', '2_of_2')) not valid;
+alter table public.escrow_instances
+    validate constraint escrow_instances_funding_model_check;
 update public.escrow_instances
 set funding_deadline = coalesce(funding_deadline, created_at + interval '24 hours');
 alter table public.escrow_instances alter column funding_deadline set not null;
@@ -269,6 +285,88 @@ grant execute on function public.claim_payout_attempt(uuid, integer) to service_
 
 revoke all on function public.transition_escrow_state(uuid, text, text, jsonb) from public, anon, authenticated;
 grant execute on function public.transition_escrow_state(uuid, text, text, jsonb) to service_role;
+
+-- ============================================================================
+-- escrow_payouts: idempotent payout ledger
+--
+-- One row per (escrow, purpose, recipient). Operator-driven payouts (dispute
+-- resolution, cancellation, recovery retries) claim a row before sending. A
+-- row is only re-claimable while it is not 'sent' and its lease has expired, so
+-- a crash or duplicate request cannot pay the same recipient twice.
+-- ============================================================================
+
+create table if not exists public.escrow_payouts (
+    payout_id         uuid        primary key default gen_random_uuid(),
+    escrow_id         uuid        not null references public.escrow_instances(escrow_id) on delete cascade,
+    purpose           text        not null,
+    recipient_pubkey  text        not null,
+    amount_sats       integer     not null check (amount_sats > 0),
+    ln_address        text,
+    status            text        not null default 'pending' check (status in ('pending', 'sent', 'failed')),
+    attempt_count     integer     not null default 0,
+    last_error        text,
+    claimed_at        timestamptz,
+    sent_at           timestamptz,
+    created_at        timestamptz not null default now(),
+    updated_at        timestamptz not null default now(),
+    unique (escrow_id, purpose, recipient_pubkey)
+);
+
+create index if not exists idx_payouts_escrow on public.escrow_payouts (escrow_id);
+create index if not exists idx_payouts_unpaid on public.escrow_payouts (status)
+    where status in ('pending', 'failed');
+
+drop trigger if exists trg_payouts_updated_at on public.escrow_payouts;
+create trigger trg_payouts_updated_at
+    before update on public.escrow_payouts
+    for each row
+    execute function public.set_updated_at();
+
+-- Atomically insert-or-lease a payout row. Returns the leased row, or no rows
+-- when the payout is already sent or another caller holds an active lease.
+create or replace function public.claim_payout(
+    p_escrow_id        uuid,
+    p_purpose          text,
+    p_recipient_pubkey text,
+    p_amount_sats      integer,
+    p_ln_address       text,
+    p_lease_seconds    integer default 600
+) returns setof public.escrow_payouts
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+    now_ts timestamptz := now();
+    lease_cutoff timestamptz := now_ts - make_interval(secs => greatest(p_lease_seconds, 1));
+begin
+    insert into public.escrow_payouts (
+        escrow_id, purpose, recipient_pubkey, amount_sats, ln_address, status
+    ) values (
+        p_escrow_id, p_purpose, p_recipient_pubkey, p_amount_sats, p_ln_address, 'pending'
+    )
+    on conflict (escrow_id, purpose, recipient_pubkey) do update
+       set ln_address  = coalesce(excluded.ln_address, escrow_payouts.ln_address),
+           amount_sats = excluded.amount_sats,
+           updated_at  = now_ts
+     where escrow_payouts.status <> 'sent';
+
+    return query
+    update public.escrow_payouts
+       set claimed_at    = now_ts,
+           attempt_count = attempt_count + 1,
+           updated_at    = now_ts
+     where escrow_id = p_escrow_id
+       and purpose = p_purpose
+       and recipient_pubkey = p_recipient_pubkey
+       and status <> 'sent'
+       and (claimed_at is null or claimed_at < lease_cutoff)
+    returning *;
+end;
+$$;
+
+revoke all on function public.claim_payout(uuid, text, text, integer, text, integer) from public, anon, authenticated;
+grant execute on function public.claim_payout(uuid, text, text, integer, text, integer) to service_role;
 
 -- ============================================================================
 -- updated_at auto-maintenance trigger
@@ -455,3 +553,5 @@ $$;
 
 revoke all on function public.append_coordination_action(text, text, text, timestamptz, text, text, jsonb, jsonb, jsonb) from public, anon, authenticated;
 grant execute on function public.append_coordination_action(text, text, text, timestamptz, text, text, jsonb, jsonb, jsonb) to service_role;
+
+commit;
