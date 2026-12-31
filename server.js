@@ -24,7 +24,8 @@ const path = require('path');
 const express = require('express');
 const cron = require('node-cron');
 
-const { config, hasBackend, hasDb } = require('./config/env');
+const { config, hasBackend, hasDb, hasStore } = require('./config/env');
+const escrowHttp = require('./lib/escrow-http');
 const { requireNostrAuth } = require('./lib/nostr-auth');
 const { decodeNsec } = require('./lib/nostr-keys');
 const escrow = require('./lib/escrow');
@@ -147,7 +148,7 @@ app.set('trust proxy', 1);
 // NIP-98 auth is the real security layer; CORS only governs browser reachability.
 app.use((req, res, next) => {
   res.set('Access-Control-Allow-Origin', '*');
-  res.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
   res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
   res.set('Cache-Control', 'no-store');
   if (req.method === 'OPTIONS') return res.status(204).end();
@@ -188,26 +189,28 @@ app.get(path.join(config.SERVICE_PATH_PREFIX, 'descriptor'), (_req, res) => {
   const descriptorPath = path.join(__dirname, 'public', 'descriptor.json');
   const descriptor = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'));
 
-  if (descriptor.service && descriptor.service.schema) {
-    descriptor.service.schema.url = config.SCHEMA_URL;
+  if (descriptor.service) {
+    descriptor.service.base_url = config.CONTRACT_BASE_URL;
+    if (descriptor.service.schema) descriptor.service.schema.url = config.SCHEMA_URL;
   }
   res.json(descriptor);
 });
 
-function serveOpenApi(_req, res) {
-  const schemaPath = path.join(__dirname, 'public', 'openapi.json');
+function serveLegacyOpenApi(_req, res) {
+  const schemaPath = path.join(__dirname, 'public', 'legacy-openapi.json');
   const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
-
-  // Rewrite the server URL to the configured endpoint so the served schema matches.
   if (Array.isArray(schema.servers) && schema.servers.length > 0) {
     schema.servers[0].url = config.SERVICE_ENDPOINT;
   }
   res.json(schema);
 }
 
-// Keep the unversioned route for human discovery; descriptors use the immutable path.
-app.get(path.join(config.SERVICE_PATH_PREFIX, 'openapi.json'), serveOpenApi);
-app.get(path.join(config.SERVICE_PATH_PREFIX, 'openapi', 'v1.0.0.json'), serveOpenApi);
+// Legacy provider-specific schema remains available under the original prefix.
+app.get(path.join(config.SERVICE_PATH_PREFIX, 'openapi.json'), serveLegacyOpenApi);
+app.get(path.join(config.SERVICE_PATH_PREFIX, 'openapi', 'v1.0.0.json'), serveLegacyOpenApi);
+
+// Common contract: pontmore/escrow-http@1
+escrowHttp.mount(app, config.CONTRACT_PATH_PREFIX);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Operator web UI (static, no auth)
@@ -231,7 +234,7 @@ function requireBackend(req, res, next) {
 
 // Middleware: coordination persistence only needs the database, not Blink.
 function requireDb(req, res, next) {
-  if (!hasDb()) {
+  if (!hasStore()) {
     return res.status(503).json({ error: 'coordination database not configured (SUPABASE_PROJECT_URL / SUPABASE_SERVICE_ROLE_KEY are blank in .env)' });
   }
   next();
@@ -519,8 +522,9 @@ app.post(path.join(PREFIX, 'operator', 'escrows', ':escrowId', 'payouts', 'retry
 app.get(path.join(PREFIX, 'operator', 'descriptor'), (_req, res) => {
   const descriptorPath = path.join(__dirname, 'public', 'descriptor.json');
   const descriptor = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'));
-  if (descriptor.service && descriptor.service.schema) {
-    descriptor.service.schema.url = config.SCHEMA_URL;
+  if (descriptor.service) {
+    descriptor.service.base_url = config.CONTRACT_BASE_URL;
+    if (descriptor.service.schema) descriptor.service.schema.url = config.SCHEMA_URL;
   }
   res.json(descriptor);
 });
@@ -1054,6 +1058,7 @@ async function init() {
   _initStarted = true;
   console.log('[startup] Environment validated ✓');
   console.log(`[startup] Service interface: ${config.SERVICE_INTERFACE}`);
+  console.log(`[startup] Contract base URL: ${config.CONTRACT_BASE_URL}`);
   console.log(`[startup] Accepted models:  ${config.ACCEPTED_FUNDING_MODELS.join(', ')}`);
   console.log(`[startup] Release decisions: ${config.ACCEPTED_RELEASE_DECISIONS.join(', ')}`);
   console.log(`[startup] Backend configured: ${hasBackend()}`);
@@ -1083,6 +1088,8 @@ if (require.main === module) {
     app.listen(config.PORT, () => {
       console.log(`[startup] Express listening on port ${config.PORT}`);
       console.log(`[startup] Descriptor:  ${config.SERVICE_ENDPOINT}/descriptor`);
+      console.log(`[startup] Interface:   ${config.CONTRACT_BASE_URL}/interface`);
+      console.log(`[startup] OpenAPI:     ${config.CONTRACT_BASE_URL}/openapi.json`);
       console.log('[startup] Service ready. ⚡');
     });
   }).catch((err) => {

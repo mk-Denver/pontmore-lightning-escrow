@@ -42,6 +42,9 @@ function buildDescriptorEvent(descriptor, pubkeyHex, privkeyHex) {
   for (const network of descriptor.networks) {
     tags.push(['t', `pontmore-network:${network}`]);
   }
+  if (descriptor.service && descriptor.service.contract) {
+    tags.push(['t', `pontmore-contract:${descriptor.service.contract}`]);
+  }
 
   const event = {
     kind: KIND_ESCROW_DESCRIPTOR,
@@ -130,8 +133,9 @@ async function main() {
   const descriptor = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'));
 
   // Rewrite schema url from config (same as server.js does at serve time)
-  if (descriptor.service && descriptor.service.schema) {
-    descriptor.service.schema.url = config.SCHEMA_URL;
+  if (descriptor.service) {
+    descriptor.service.base_url = config.CONTRACT_BASE_URL;
+    if (descriptor.service.schema) descriptor.service.schema.url = config.SCHEMA_URL;
   }
 
   const privkeyHex = decodeNsec(config.OPERATOR_NSEC);
@@ -145,6 +149,7 @@ async function main() {
   }
 
   console.log('[publish] Operator pubkey:', pubkeyHex);
+  console.log('[publish] Contract base URL:', config.CONTRACT_BASE_URL);
   console.log('[publish] Schema URL:', config.SCHEMA_URL);
 
   const signedEvent = buildDescriptorEvent(descriptor, pubkeyHex, privkeyHex);

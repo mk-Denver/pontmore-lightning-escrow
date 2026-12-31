@@ -12,7 +12,8 @@
 #
 # The escrow service is available at http://localhost:3000
 # The descriptor is at http://localhost:3000/pontmore/v1/descriptor
-# The OpenAPI schema is at http://localhost:3000/pontmore/v1/openapi/v1.0.0.json
+# The common contract interface is at http://localhost:3000/pontmore/escrow-http/v1/interface
+# The contract OpenAPI schema is at http://localhost:3000/pontmore/escrow-http/v1/openapi.json
 #
 # .env.docker is gitignored; copy it from .env.docker.example first. Leave
 # OPERATOR_NSEC blank to auto-generate an ephemeral operator key at startup.
