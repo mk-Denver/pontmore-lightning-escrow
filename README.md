@@ -35,7 +35,7 @@ Optional capabilities:
 1. Run the service (see below).
 2. Set `SERVICE_BASE_URL` to the URL Pontpay will call. Production descriptors must use `https://`.
 3. Read the live descriptor from `GET {SERVICE_BASE_URL}/pontmore/v1/descriptor` or publish it with `npm run publish`.
-4. Pontpay should call operations against `service.base_url` (default `{SERVICE_BASE_URL}/pontmore/escrow-http/v1`).
+4. Pontpay should fetch `service.schema.url`, take the operation prefix from OpenAPI `servers[0].url`, then call `GET /interface` for `contract`, `auth`, and capabilities. The default prefix is `{SERVICE_BASE_URL}/pontmore/escrow-http/v1`.
 5. Every operation except `GET /interface` and `GET /openapi.json` requires `Authorization: Nostr <base64 kind-27235 event>`.
 
 Default local contract prefix: `http://localhost:3000/pontmore/escrow-http/v1`
@@ -61,7 +61,7 @@ Funding for this escrow is a BOLT11 invoice. The Bitcoin provider pays the invoi
 
 `GET /quotes/{digest}` returns the exact signed quote envelope. `{digest}` is the 64 hex characters of `commitments.quote` without the `sha256:` prefix.
 
-The published descriptor keeps the PIP-01 fields older clients already read: `version`, `escrow_type`, `networks`, `expires_at`, and `service.schema`. Schema-only descriptors remain valid on the legacy coordination path.
+The published descriptor stays upstream PIP-01 shaped: `service` contains only `schema`. The contract is advertised with the event tag `["t", "pontmore-contract:pontmore/escrow-http@1"]`. Schema-only descriptors without that tag remain valid on the legacy coordination path.
 
 ---
 
@@ -84,7 +84,7 @@ cp .env.example .env
 | Variable | Description |
 |---|---|
 | `PORT` | Listen port (default `3000`). |
-| `SERVICE_BASE_URL` | Public origin with no trailing slash. Combined with `CONTRACT_PATH_PREFIX` to form `service.base_url`. |
+| `SERVICE_BASE_URL` | Public origin with no trailing slash. Combined with `CONTRACT_PATH_PREFIX` to form the OpenAPI `servers[0].url` and `GET /interface` `base_url`. |
 | `CONTRACT_PATH_PREFIX` | Common-contract prefix (default `/pontmore/escrow-http/v1`). |
 | `SERVICE_PATH_PREFIX` | Legacy prefix (default `/pontmore/v1`). |
 | `OPERATOR_PUBKEY` / `OPERATOR_NSEC` | Escrow identity. This pubkey is `core/escrow`, signs quotes, and publishes `core/secure`, `core/settle`, and `core/refund`. |
@@ -142,7 +142,7 @@ docker compose logs escrow | grep OPERATOR_PUBKEY
 
 With `BLINK_API_KEY` blank, discovery endpoints work and custody mutations return `unavailable` until a key or `LIGHTNING_BACKEND=mock` is set.
 
-Production descriptors use `https://` for `service.base_url` and `service.schema.url`. Development may use `http://` only on `localhost`, `127.0.0.1`, or `::1`.
+Production descriptors use `https://` for `service.schema.url` and the OpenAPI `servers[0].url`. Development may use `http://` only on `localhost`, `127.0.0.1`, or `::1`.
 
 Reset the database with `docker compose down -v && docker compose up --build`.
 
@@ -158,19 +158,6 @@ The service advertises this PIP-01 content (URLs rewritten from `SERVICE_BASE_UR
   "escrow_type": "custodial_escrow",
   "networks": ["lightning"],
   "service": {
-    "contract": "pontmore/escrow-http@1",
-    "base_url": "https://escrow.example.com/pontmore/escrow-http/v1",
-    "auth": "nip98",
-    "required_capabilities": [
-      "pontmore/escrow-http@1",
-      "pontmore/quote@1",
-      "pontmore/funding-bolt11@1",
-      "pontmore/payout-lightning-address@1"
-    ],
-    "optional_capabilities": [
-      "pontmore/payout-bolt11@1",
-      "pontmore/release-decision@1"
-    ],
     "schema": {
       "type": "openapi",
       "url": "https://escrow.example.com/pontmore/escrow-http/v1/openapi.json"
@@ -187,7 +174,15 @@ node scripts/publish-descriptor.js
 node scripts/publish-descriptor.js --publish
 ```
 
-The event includes `t` tags for `pontmore-network:lightning` and `pontmore-contract:pontmore/escrow-http@1`.
+The event tags are:
+
+```text
+["d", "escrow"]
+["t", "pontmore-network:lightning"]
+["t", "pontmore-contract:pontmore/escrow-http@1"]
+```
+
+`service.schema.url` points at the contract OpenAPI. That document's `servers[0].url` is the operation prefix. Capabilities, auth, and `base_url` come from `GET /interface`.
 
 ---
 

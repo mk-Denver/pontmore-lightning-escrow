@@ -165,7 +165,7 @@ const OPERATOR_NSEC   = optionalStringOrBlank('OPERATOR_NSEC'); // nsec or hex p
 // Legacy provider-specific prefix kept for the original create/release API.
 const SERVICE_ENDPOINT = SERVICE_BASE_URL.replace(/\/$/, '') + SERVICE_PATH_PREFIX;
 
-// pontmore/escrow-http@1 operation prefix advertised as descriptor service.base_url.
+// pontmore/escrow-http@1 operation prefix, published as OpenAPI servers[0].url.
 const CONTRACT_BASE_URL = SERVICE_BASE_URL.replace(/\/$/, '') + CONTRACT_PATH_PREFIX;
 
 // OpenAPI artifact for the common contract. Spec clients fetch service.schema.url.

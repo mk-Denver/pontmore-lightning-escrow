@@ -236,10 +236,12 @@ describe('public discovery', () => {
     assert.equal(descriptor.json.escrow_type, 'custodial_escrow');
     assert.deepEqual(descriptor.json.networks, ['lightning']);
     assert.equal(typeof descriptor.json.expires_at, 'number');
+    assert.deepEqual(Object.keys(descriptor.json.service), ['schema']);
     assert.equal(descriptor.json.service.schema.type, 'openapi');
-    assert.equal(descriptor.json.service.contract, 'pontmore/escrow-http@1');
-    assert.equal(descriptor.json.service.base_url, iface.json.base_url);
     assert.equal(descriptor.json.service.schema.url, `${BASE}${PREFIX}/openapi.json`);
+    assert.equal(descriptor.json.service.contract, undefined);
+    assert.equal(iface.json.base_url, `${BASE}${PREFIX}`);
+    assert.equal(iface.json.auth, 'nip98');
   });
 });
 
@@ -547,7 +549,8 @@ describe('legacy surface', () => {
     assert.deepEqual(descriptor.json.networks, ['lightning']);
     assert.equal(descriptor.json.service.schema.type, 'openapi');
     assert.equal(typeof descriptor.json.expires_at, 'number');
-    assert.equal(descriptor.json.service.contract, 'pontmore/escrow-http@1');
+    assert.deepEqual(Object.keys(descriptor.json.service), ['schema']);
+    assert.equal(descriptor.json.service.schema.url, `${BASE}${PREFIX}/openapi.json`);
 
     const legacySchema = await request('GET', '/pontmore/v1/openapi/v1.0.0.json');
     assert.equal(legacySchema.status, 200);

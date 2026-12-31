@@ -189,9 +189,8 @@ app.get(path.join(config.SERVICE_PATH_PREFIX, 'descriptor'), (_req, res) => {
   const descriptorPath = path.join(__dirname, 'public', 'descriptor.json');
   const descriptor = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'));
 
-  if (descriptor.service) {
-    descriptor.service.base_url = config.CONTRACT_BASE_URL;
-    if (descriptor.service.schema) descriptor.service.schema.url = config.SCHEMA_URL;
+  if (descriptor.service && descriptor.service.schema) {
+    descriptor.service.schema.url = config.SCHEMA_URL;
   }
   res.json(descriptor);
 });
@@ -522,9 +521,8 @@ app.post(path.join(PREFIX, 'operator', 'escrows', ':escrowId', 'payouts', 'retry
 app.get(path.join(PREFIX, 'operator', 'descriptor'), (_req, res) => {
   const descriptorPath = path.join(__dirname, 'public', 'descriptor.json');
   const descriptor = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'));
-  if (descriptor.service) {
-    descriptor.service.base_url = config.CONTRACT_BASE_URL;
-    if (descriptor.service.schema) descriptor.service.schema.url = config.SCHEMA_URL;
+  if (descriptor.service && descriptor.service.schema) {
+    descriptor.service.schema.url = config.SCHEMA_URL;
   }
   res.json(descriptor);
 });

@@ -8,7 +8,7 @@ const pip01 = require('../lib/pip01');
 const PRIV = '11'.repeat(32);
 const PUB = getPubkey(PRIV);
 
-function descriptorEvent(content) {
+function descriptorEvent(content, extraTags = []) {
   return signEvent({
     kind: 30361,
     pubkey: PUB,
@@ -16,6 +16,7 @@ function descriptorEvent(content) {
     tags: [
       ['d', 'escrow'],
       ['t', 'pontmore-network:lightning'],
+      ...extraTags,
     ],
     content: JSON.stringify(content),
   }, PRIV);
@@ -37,9 +38,28 @@ describe('PIP-01 backward compatibility', () => {
     });
     const result = pip01.validateDescriptorEvent(event);
     assert.equal(result.valid, true, result.errors.join('; '));
+    assert.equal(pip01.advertisesContract(event, result.descriptor), false);
   });
 
-  it('allows loopback http base_url and schema url in development', () => {
+  it('validates an upstream-shaped descriptor that advertises the contract tag', () => {
+    const event = descriptorEvent({
+      version: 1,
+      escrow_type: 'custodial_escrow',
+      networks: ['lightning'],
+      service: {
+        schema: {
+          type: 'openapi',
+          url: 'http://127.0.0.1:3000/pontmore/escrow-http/v1/openapi.json',
+        },
+      },
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    }, [['t', 'pontmore-contract:pontmore/escrow-http@1']]);
+    const result = pip01.validateDescriptorEvent(event);
+    assert.equal(result.valid, true, result.errors.join('; '));
+    assert.equal(pip01.advertisesContract(event, result.descriptor), true);
+  });
+
+  it('still validates the previous contract-in-content descriptor shape', () => {
     const event = descriptorEvent({
       version: 1,
       escrow_type: 'custodial_escrow',
@@ -61,21 +81,13 @@ describe('PIP-01 backward compatibility', () => {
         },
       },
       expires_at: Math.floor(Date.now() / 1000) + 3600,
-    });
-    event.tags.push(['t', 'pontmore-contract:pontmore/escrow-http@1']);
-    // Re-sign after adding the contract tag.
-    const resigned = signEvent({
-      kind: event.kind,
-      pubkey: event.pubkey,
-      created_at: event.created_at,
-      tags: event.tags,
-      content: event.content,
-    }, PRIV);
-    const result = pip01.validateDescriptorEvent(resigned);
+    }, [['t', 'pontmore-contract:pontmore/escrow-http@1']]);
+    const result = pip01.validateDescriptorEvent(event);
     assert.equal(result.valid, true, result.errors.join('; '));
+    assert.equal(pip01.advertisesContract(event, result.descriptor), true);
   });
 
-  it('rejects non-loopback http base_url', () => {
+  it('rejects non-loopback http schema urls', () => {
     assert.equal(pip01.isAllowedServiceUrl('http://escrow.example.com/pontmore/escrow-http/v1'), false);
     assert.equal(pip01.isAllowedServiceUrl('https://escrow.example.com/pontmore/escrow-http/v1'), true);
     assert.equal(pip01.isAllowedServiceUrl('http://localhost:3000/pontmore/escrow-http/v1'), true);
