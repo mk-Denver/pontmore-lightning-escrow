@@ -3,7 +3,14 @@
 /**
  * services/blink.js
  *
- * Production Blink GraphQL client used by escrow operations and cron jobs.
+ * Lightning custody backend. Production uses Blink GraphQL.
+ * LIGHTNING_BACKEND=mock selects the in-memory backend used by tests.
  */
 
-module.exports = require('./blink-real');
+const { config } = require('../config/env');
+
+if (config.LIGHTNING_BACKEND === 'mock') {
+  module.exports = require('./blink-mock');
+} else {
+  module.exports = require('./blink-real');
+}

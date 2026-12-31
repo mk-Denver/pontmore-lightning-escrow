@@ -554,4 +554,41 @@ $$;
 revoke all on function public.append_coordination_action(text, text, text, timestamptz, text, text, jsonb, jsonb, jsonb) from public, anon, authenticated;
 grant execute on function public.append_coordination_action(text, text, text, timestamptz, text, text, jsonb, jsonb, jsonb) to service_role;
 
+-- ============================================================================
+-- pontmore/escrow-http@1 private overlay
+-- Quotes, custody state, and NIP-98 replay ids. These tables are not public
+-- protocol state and MUST NOT be exposed through status or descriptor routes.
+-- ============================================================================
+
+create table if not exists public.escrow_quotes (
+    digest          text        primary key,
+    envelope_bytes  text        not null,
+    quote           jsonb       not null,
+    pubkey          text        not null,
+    signature       text        not null,
+    expires_at      bigint      not null,
+    stored_at       timestamptz not null default now()
+);
+
+create table if not exists public.coordination_custody (
+    coordination_id      text        primary key references public.coordination_roots(coordination_id) on delete cascade,
+    quote_digest         text,
+    funding_capability   text,
+    payout_capability    text,
+    invoice              text,
+    payment_hash         text,
+    invoice_expires_at   bigint,
+    funded               boolean     not null default false,
+    payout_target        jsonb,
+    refund_target        jsonb,
+    settlement_status    text,
+    refund_status        text,
+    updated_at           timestamptz not null default now()
+);
+
+create table if not exists public.nip98_replay (
+    event_id    text        primary key,
+    expires_at  bigint      not null
+);
+
 commit;

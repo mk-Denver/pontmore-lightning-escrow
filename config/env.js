@@ -86,17 +86,27 @@ function normalizePubkey(value) {
 const PORT                  = Number(process.env.PORT) || 3000;
 const SERVICE_BASE_URL      = optionalUrl('SERVICE_BASE_URL', `http://localhost:${PORT}`);
 const SERVICE_PATH_PREFIX   = optionalString('SERVICE_PATH_PREFIX', '/pontmore/v1');
-const SERVICE_INTERFACE     = optionalString('SERVICE_INTERFACE', 'pontmore_escrow_http_v1');
+const CONTRACT_PATH_PREFIX  = optionalString('CONTRACT_PATH_PREFIX', '/pontmore/escrow-http/v1');
+const SERVICE_INTERFACE     = optionalString('SERVICE_INTERFACE', 'pontmore/escrow-http@1');
 const FIAT_CURRENCY         = optionalString('FIAT_CURRENCY', 'KES');
 const NIP98_MAX_AGE_SECONDS = Number(process.env.NIP98_MAX_AGE_SECONDS) || 60;
 const FUNDING_TIMEOUT_SECONDS = Number(process.env.FUNDING_TIMEOUT_SECONDS) || 86400;
 const DECISION_MAX_AGE_SECONDS = Number(process.env.DECISION_MAX_AGE_SECONDS) || 300;
+const QUOTE_TTL_SECONDS     = Number(process.env.QUOTE_TTL_SECONDS) || 900;
+const ESCROW_STORE          = optionalString('ESCROW_STORE', '');
+const LIGHTNING_BACKEND     = optionalString('LIGHTNING_BACKEND', '');
 
 if (!Number.isInteger(FUNDING_TIMEOUT_SECONDS) || FUNDING_TIMEOUT_SECONDS < 1) {
   throw new Error('[config/env] FUNDING_TIMEOUT_SECONDS must be a positive integer');
 }
 if (!Number.isInteger(DECISION_MAX_AGE_SECONDS) || DECISION_MAX_AGE_SECONDS < 1) {
   throw new Error('[config/env] DECISION_MAX_AGE_SECONDS must be a positive integer');
+}
+if (!Number.isInteger(QUOTE_TTL_SECONDS) || QUOTE_TTL_SECONDS < 1) {
+  throw new Error('[config/env] QUOTE_TTL_SECONDS must be a positive integer');
+}
+if (CONTRACT_PATH_PREFIX.endsWith('/')) {
+  throw new Error('[config/env] CONTRACT_PATH_PREFIX must NOT have a trailing slash');
 }
 
 // Every escrow is two-party: exactly two declared funding participants (creator + counterparty).
@@ -152,19 +162,27 @@ if (ACCEPTED_RELEASE_DECISIONS.includes('oracle_signature') && ORACLE_PUBKEYS.le
 const OPERATOR_PUBKEY = normalizePubkey(optionalStringOrBlank('OPERATOR_PUBKEY'));
 const OPERATOR_NSEC   = optionalStringOrBlank('OPERATOR_NSEC'); // nsec or hex privkey, used for signing descriptor events
 
-// Canonical endpoint for the first advertised transport (https).
+// Legacy provider-specific prefix kept for the original create/release API.
 const SERVICE_ENDPOINT = SERVICE_BASE_URL.replace(/\/$/, '') + SERVICE_PATH_PREFIX;
 
-// Versioned schema URL is stable for published standalone descriptors.
-const SCHEMA_URL = SERVICE_ENDPOINT + '/openapi/v1.0.0.json';
+// pontmore/escrow-http@1 operation prefix, published as OpenAPI servers[0].url.
+const CONTRACT_BASE_URL = SERVICE_BASE_URL.replace(/\/$/, '') + CONTRACT_PATH_PREFIX;
+
+// OpenAPI artifact for the common contract. Spec clients fetch service.schema.url.
+const SCHEMA_URL = CONTRACT_BASE_URL + '/openapi.json';
 
 const config = Object.freeze({
   PORT,
   SERVICE_BASE_URL,
   SERVICE_PATH_PREFIX,
+  CONTRACT_PATH_PREFIX,
+  CONTRACT_BASE_URL,
   SERVICE_ENDPOINT,
   SERVICE_INTERFACE,
   SCHEMA_URL,
+  QUOTE_TTL_SECONDS,
+  ESCROW_STORE,
+  LIGHTNING_BACKEND,
   PARTICIPANT_COUNT,
   ACCEPTED_FUNDING_MODELS,
   ACCEPTED_RELEASE_DECISIONS,
@@ -243,8 +261,31 @@ function hasDb() {
   return Boolean(config.SUPABASE_PROJECT_URL && config.SUPABASE_SERVICE_ROLE_KEY);
 }
 
+function hasLightning() {
+  return config.LIGHTNING_BACKEND === 'mock' || Boolean(config.BLINK_API_KEY);
+}
+
+function hasStore() {
+  return config.ESCROW_STORE === 'memory' || hasDb();
+}
+
 function hasBackend() {
   return Boolean(hasDb() && config.BLINK_API_KEY);
 }
 
-module.exports = { config, calculatePlatformFee, getRoutingFeeSats, isLightningAddress, splitPlatformFee, hasBackend, hasDb };
+function hasContractBackend() {
+  return Boolean(hasStore() && hasLightning());
+}
+
+module.exports = {
+  config,
+  calculatePlatformFee,
+  getRoutingFeeSats,
+  isLightningAddress,
+  splitPlatformFee,
+  hasBackend,
+  hasDb,
+  hasLightning,
+  hasStore,
+  hasContractBackend,
+};

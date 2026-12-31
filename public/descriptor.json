@@ -5,7 +5,7 @@
   "service": {
     "schema": {
       "type": "openapi",
-      "url": "https://escrow.example.com/pontmore/v1/openapi/v1.0.0.json"
+      "url": "https://escrow.example.com/pontmore/escrow-http/v1/openapi.json"
     }
   },
   "expires_at": 2000000000

@@ -1,86 +1,67 @@
 # Pontmore Escrow Service
 
-A [PIP-01](https://github.com/pontmore/protocol) conformant **custodial escrow service** over HTTPS for the Bitcoin Lightning Network. It holds sats in custody until a verifiable release/refund decision is reached, then pays out to a Lightning address. Identity and authorization are provided by Nostr (NIP-98 HTTP auth).
+A custodial Lightning escrow for the Pontmore protocol. The public client interface is [`pontmore/escrow-http@1`](https://github.com/mk-Denver/protocol/blob/agent/pip-01-escrow-service-contract-9e95/profiles/escrow-http-v1.md): HTTPS, JSON, and NIP-98. A generic client such as Pontpay can select this escrow from its PIP-01 descriptor and drive a `pontmore/swap@1` coordination without provider-specific operation names.
 
-The service is discoverable on the Nostr network via signed `kind 30361` escrow descriptor events per [PIP-01](https://github.com/pontmore/protocol/blob/main/PIP-01-escrow-descriptor.md) (compatibility/discovery object — service behavior is defined by the referenced `service.schema`).
+The service also publishes a PIP-01 `kind 30361` descriptor and stores PIP-02 coordination chains (`kind 7300` / `kind 7301`). Settlement and refund complete only when this escrow publishes `core/settle` or `core/refund`.
 
-It also implements **[PIP-02](https://github.com/pontmore/protocol/blob/main/PIP-02-coordination-event-chains.md) coordination event chains** — immutable coordination roots (Nostr kind 7300) and append-only linked actions (kind 7301) — with the `pontmore/swap@1` bilateral fiat/Bitcoin swap profile.
+The original `/pontmore/v1` create / enrollment / signed-release API remains available as a legacy surface. It is outside the common contract.
 
 ---
 
-## Conformance Profiles
+## Conformance
 
-| Profile | PIPs | Status |
+| Profile | Status |
+|---|---|
+| PIP-01 common-contract descriptor | Implemented — advertises `pontmore/escrow-http@1` |
+| `pontmore/escrow-http@1` baseline operations | Implemented |
+| PIP-02 + `pontmore/swap@1` | Implemented (experimental) |
+
+Required capabilities:
+
+- `pontmore/escrow-http@1`
+- `pontmore/quote@1`
+- `pontmore/funding-bolt11@1`
+- `pontmore/payout-lightning-address@1`
+
+Optional capabilities:
+
+- `pontmore/payout-bolt11@1`
+- `pontmore/release-decision@1` (legacy signed release/refund decisions)
+
+---
+
+## Pointing Pontpay at this escrow
+
+1. Run the service (see below).
+2. Set `SERVICE_BASE_URL` to the URL Pontpay will call. Production descriptors must use `https://`.
+3. Read the live descriptor from `GET {SERVICE_BASE_URL}/pontmore/v1/descriptor` or publish it with `npm run publish`.
+4. Pontpay should fetch `service.schema.url`, take the operation prefix from OpenAPI `servers[0].url`, then call `GET /interface` for `contract`, `auth`, and capabilities. The default prefix is `{SERVICE_BASE_URL}/pontmore/escrow-http/v1`.
+5. Every operation except `GET /interface` and `GET /openapi.json` requires `Authorization: Nostr <base64 kind-27235 event>`.
+
+Default local contract prefix: `http://localhost:3000/pontmore/escrow-http/v1`
+
+| Method | Path | Auth |
 |---|---|---|
-| **Escrow Discovery** | PIP-01 | Implemented — descriptor publishing, validation, and serving |
-| **Swap Coordination** | PIP-01 + PIP-02 + `pontmore/swap@1` | Implemented (experimental) — coordination root/action submission, chain validation, state derivation |
+| `GET` | `/interface` | none |
+| `GET` | `/openapi.json` | none |
+| `POST` | `/quotes` | NIP-98 |
+| `GET` | `/quotes/{digest}` | NIP-98 |
+| `POST` | `/coordinations` | NIP-98 |
+| `GET` | `/coordinations/{coordination_id}` | NIP-98 |
+| `POST` | `/coordinations/{coordination_id}/actions` | NIP-98 |
+| `GET` | `/coordinations/{coordination_id}/funding-instructions` | NIP-98 |
+| `POST` | `/coordinations/{coordination_id}/funding` | NIP-98 |
+| `PUT` | `/coordinations/{coordination_id}/payout` | NIP-98 |
+| `PUT` | `/coordinations/{coordination_id}/refund-target` | NIP-98 |
+| `GET` | `/coordinations/{coordination_id}/recovery` | NIP-98 |
 
----
+`coordination_id` is the lowercase hex `kind 7300` root event id. Status responses contain only safe facts. Invoices, payment hashes, and payout targets stay on the private funding, payout, and recovery routes.
 
-## Features
+Funding for this escrow is a BOLT11 invoice. The Bitcoin provider pays the invoice; the service observes payment and publishes `core/secure`. `POST .../funding` is accepted for BOLT11 and returns current status. The settlement recipient sets a Lightning Address (or optional BOLT11 invoice) with `PUT .../payout` before `core/settle`. The Bitcoin provider sets the refund destination with `PUT .../refund-target`. Clients that already set a refund destination through `PUT .../payout` continue to work.
 
-- **PIP-01 conformant descriptor** — the descriptor declares `version`, `escrow_type`, `networks`, `expires_at`, and a `service.schema` pointer (OpenAPI). All service behavior (funding, release, disputes, fees) is owned by the referenced schema. Published as signed `kind 30361` Nostr events with `t` tags matching `content.networks`.
-- **PIP-02 coordination chains** — submit and validate coordination roots (kind 7300) and actions (kind 7301). Chain replay, kernel invariants, fork detection, and dispute handling per the PIP-02 kernel.
-- **`pontmore/swap@1` profile** — bilateral fiat/Bitcoin swap: direction, fiat/bitcoin terms, deadlines, `swap/fiat_sent` / `swap/fiat_confirmed` actions, dispute classes, and authorization rules.
-- **Nostr-native auth (NIP-98)** — every mutating request carries a signed `kind 27235` auth event; the authenticated Nostr pubkey *is* the participant identity.
-- **Two two-party funding models** (PIP-01 `m of n` with `n = 2`)
-  - `1_of_2` — one of the two declared funders must fund; the escrow activates on either payment.
-  - `2_of_2` — both declared funders must fund; the escrow activates only when both invoices are paid.
-- **Open enrollment** — `create` issues opaque single-use enrollment tokens; no pre-declared participant pubkeys required. The joining NIP-98 signer is bound to the token at redemption.
-- **Five release-decision formats** (configurable subset per deployment):
-  `mutual_consent`, `operator_decision`, `oracle_signature`, `application_signed_result`, `threshold_participant_signatures`.
-  `application_signed_result` is bound to a per-instance `application_pubkey` pinned at creation.
-- **Lightning custody via [Blink](https://blink.sv)** — invoice creation, payment status, and payouts to Lightning addresses.
-- **Durable storage via [Supabase](https://supabase.com)** — Postgres with atomic state-transition RPCs.
-- **Operator dashboard** — a static web UI plus protected endpoints to list escrows, file/resolve disputes, and publish/unpublish the descriptor.
-- **Descriptor-only mode** — when Supabase/Blink credentials are blank, the service still serves the descriptor and OpenAPI schema (useful for discovery testing).
+`GET /quotes/{digest}` returns the exact signed quote envelope. `{digest}` is the 64 hex characters of `commitments.quote` without the `sha256:` prefix.
 
----
-
-## Architecture
-
-```
-server.js                       Express app: public, protected, operator, and PIP-02 coordination routes
-config/env.js                   Validated configuration + fee helpers
-lib/
-  escrow.js                     Core escrow operations (state machine orchestration)
-  release-decisions.js          Schnorr verification of release/refund decisions
-  nostr-auth.js                 NIP-98 auth middleware
-  nostr-keys.js                 nsec / npub / hex key decoding
-  nostr-event.js                Nostr event sign/verify helpers (PIP-01 + PIP-02)
-  pip01.js                      PIP-01 descriptor event validation
-  pip02.js                       PIP-02 coordination chain engine (kernel)
-  swap-profile.js               pontmore/swap@1 coordination profile
-services/
-  supabase.js                   Escrow + funder persistence, atomic state transitions
-  coordination.js              PIP-02 coordination root/action storage + chain replay
-  blink.js                      Lightning invoice + payout integration
-scripts/
-  publish-descriptor.js         Build, sign & broadcast the kind 30361 descriptor
-  list-descriptors.js           List published descriptor events; optionally delete them
-  curl-auth.js                  Generate a curl command with a signed NIP-98 header
-public/
-  descriptor.json               Static PIP-01 descriptor (rewritten at serve time)
-  openapi.json                  Normative wire contract (schema_url target)
-  operator/index.html           Operator dashboard UI
-src/main.js                    Appwrite Functions adapter (alternative host)
-schema.sql                      Postgres schema + transition RPCs + PIP-02 coordination tables
-```
-
-### Escrow state machine
-
-```
-created ──► partially_funded ──► active ──► release_pending
-   │                 │              │               │
-   └──► canceled ◄───┘              ├──► released    ├──► released
-                                    ├──► refunded    ├──► refunded
-                                    └──► disputed    └──► disputed
-                                          │
-                                          ├──► released
-                                          └──► refunded
-```
-
-Transitions are enforced atomically by the `transition_escrow_state` Postgres RPC in `schema.sql`. `release_pending` cannot transition to `canceled` — a valid signed refund decision is required once an escrow has been funded.
+The published descriptor stays upstream PIP-01 shaped: `service` contains only `schema`. The contract is advertised with the event tag `["t", "pontmore-contract:pontmore/escrow-http@1"]`. Schema-only descriptors without that tag remain valid on the legacy coordination path.
 
 ---
 
@@ -89,219 +70,180 @@ Transitions are enforced atomically by the `transition_escrow_state` Postgres RP
 ### Prerequisites
 
 - Node.js ≥ 20
-- A Supabase project (run `schema.sql` in the SQL editor)
-- A Blink API key
-- A Nostr operator key pair (nsec + npub)
+- A Nostr operator key pair (`OPERATOR_NSEC` + `OPERATOR_PUBKEY`)
+- For real custody: Supabase (run `schema.sql`) and a Blink API key
+- For contract tests: nothing else (`ESCROW_STORE=memory`, `LIGHTNING_BACKEND=mock`)
 
 ### 1. Configure
 
 ```bash
 cp .env.example .env
-# then edit .env — see inline comments for each variable
+# edit .env — see the table below
 ```
 
-Key variables:
-
 | Variable | Description |
-| --- | --- |
-| `PORT` | Express listen port (default `3000`). |
-| `SERVICE_BASE_URL` | Public base URL (no trailing slash). |
-| `SERVICE_PATH_PREFIX` | HTTP interface prefix (default `/pontmore/v1`). |
-| `ACCEPTED_FUNDING_MODELS` | Comma-separated subset of `1_of_2`, `2_of_2` this deployment accepts. |
-| `ACCEPTED_RELEASE_DECISIONS` | Comma-separated subset of decision formats accepted. |
-| `FUNDING_TIMEOUT_SECONDS` | Maximum funding phase before partial sides may be canceled and refunded. |
-| `DECISION_MAX_AGE_SECONDS` | Maximum accepted release-decision age. |
-| `ORACLE_PUBKEYS` | Trusted oracle identities when `oracle_signature` is advertised. |
-| `OPERATOR_PUBKEY` / `OPERATOR_NSEC` | Operator Nostr identity (npub/hex and nsec). |
-| `APPLICATION_SIGNER_PUBKEYS` | Legacy deployment metadata. `application_signed_result` is now bound to the per-instance `application_pubkey` set at creation, not a service-wide allowlist. |
-| `SUPABASE_PROJECT_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Supabase backend. |
+|---|---|
+| `PORT` | Listen port (default `3000`). |
+| `SERVICE_BASE_URL` | Public origin with no trailing slash. Combined with `CONTRACT_PATH_PREFIX` to form the OpenAPI `servers[0].url` and `GET /interface` `base_url`. |
+| `CONTRACT_PATH_PREFIX` | Common-contract prefix (default `/pontmore/escrow-http/v1`). |
+| `SERVICE_PATH_PREFIX` | Legacy prefix (default `/pontmore/v1`). |
+| `OPERATOR_PUBKEY` / `OPERATOR_NSEC` | Escrow identity. This pubkey is `core/escrow`, signs quotes, and publishes `core/secure`, `core/settle`, and `core/refund`. |
+| `QUOTE_TTL_SECONDS` | Signed quote lifetime (default `900`). |
+| `SUPABASE_PROJECT_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Durable store. Leave blank and set `ESCROW_STORE=memory` for an in-process store. |
 | `BLINK_API_KEY` | Blink Lightning custody key. |
-| `PLATFORM_FEE_PERCENTAGE` | Decimal fee paid by the funder (e.g. `0.02` = 2%). |
-| `ROUTING_FEE_SATS` | Flat routing fee in sats, deducted upfront from each payout/refund so the operator does not front the Lightning routing cost (e.g. `14` = 14 sats per payout). `0` disables it. |
+| `BLINK_GRAPHQL_ENDPOINT` | Blink GraphQL URL. |
+| `LIGHTNING_BACKEND` | Set to `mock` to use the in-memory Lightning backend. |
+| `ESCROW_STORE` | Set to `memory` to keep quotes and coordinations in process memory. |
+| `PLATFORM_FEE_PERCENTAGE` | Operator fee paid by the funder (e.g. `0.02` = 2%). Included in the signed quote as `operator_fee`; `gross = amount + operator_fee`. |
+| `ROUTING_FEE_SATS` | Flat network fee deducted from the payout (`payout = amount - ROUTING_FEE_SATS`). |
+| `NIP98_MAX_AGE_SECONDS` | NIP-98 freshness window (default `60`). |
+| `FUNDING_TIMEOUT_SECONDS` | Legacy funding timeout. |
+| `ACCEPTED_FUNDING_MODELS` | Legacy `1_of_2` / `2_of_2` models. |
+| `ACCEPTED_RELEASE_DECISIONS` | Legacy signed release-decision formats. |
 
 ### 2. Initialize the database
 
-Run the contents of [`schema.sql`](schema.sql) in your Supabase SQL editor. This creates the `escrow_instances` and `escrow_funders` tables, indexes, and the `transition_escrow_state` RPC.
+For a durable deployment, run [`schema.sql`](schema.sql) in the Supabase SQL editor. Existing databases need the new `escrow_quotes`, `coordination_custody`, and `nip98_replay` tables.
 
-### 3. Install & run
+### 3. Install and run
 
 ```bash
 npm install
 npm start          # production
-npm run dev        # auto-restart on changes via node --watch
+npm run dev        # auto-restart
+npm test           # contract tests with memory store + mock Lightning
 ```
 
-The service prints its readiness, the descriptor URL, and confirms the backend is configured.
+Useful local URLs:
+
+```
+http://localhost:3000/health
+http://localhost:3000/pontmore/v1/descriptor
+http://localhost:3000/pontmore/escrow-http/v1/interface
+http://localhost:3000/pontmore/escrow-http/v1/openapi.json
+```
+
+Descriptor-only mode still works when Supabase/Blink credentials are blank: `/interface`, `/openapi.json`, and the descriptor are served. Quotes and coordinations need `OPERATOR_NSEC` plus either Supabase or `ESCROW_STORE=memory`. Funding needs Blink or `LIGHTNING_BACKEND=mock`.
 
 ---
 
 ## Local Docker testing
-
-A `docker-compose.yml` is included for instant local testing with Postgres + PostgREST (a Supabase-compatible REST API) and the escrow service. No Supabase account or Blink API key is required to start.
-
-### Quick start
 
 ```bash
 cp .env.docker.example .env.docker
 docker compose up --build
 ```
 
-`.env.docker` is gitignored; copy it from the committed `.env.docker.example` first.
-
-This starts three containers:
-
-| Service | Port | Description |
-|---|---|---|
-| `db` | `5432` | PostgreSQL 16 with `schema.sql` applied on first run |
-| `postgrest` | `3001` | PostgREST — Supabase-compatible REST API the JS client talks to |
-| `escrow` | `3000` | The escrow service (`node --watch server.js` for hot reload) |
-
-### Endpoints
-
-```
-http://localhost:3000/health                                  # Liveness + backend status
-http://localhost:3000/pontmore/v1/descriptor                  # PIP-01 descriptor
-http://localhost:3000/pontmore/v1/openapi/v1.0.0.json          # OpenAPI schema
-```
-
-### Configuration
-
-All test values are in `.env.docker` (copy it from `.env.docker.example`). If `OPERATOR_NSEC` is left blank, an ephemeral operator key is generated at container startup, so the local environment works without committing any secret. To find the derived pubkey:
+This starts Postgres, PostgREST, and the escrow on port `3000`. If `OPERATOR_NSEC` is blank, an ephemeral operator key is generated at startup:
 
 ```bash
 docker compose logs escrow | grep OPERATOR_PUBKEY
 ```
 
-### What works without Blink
+With `BLINK_API_KEY` blank, discovery endpoints work and custody mutations return `unavailable` until a key or `LIGHTNING_BACKEND=mock` is set.
 
-With `BLINK_API_KEY` blank (the default in `.env.docker`), the service runs in **descriptor-only mode**:
+Production descriptors use `https://` for `service.schema.url` and the OpenAPI `servers[0].url`. Development may use `http://` only on `localhost`, `127.0.0.1`, or `::1`.
 
-- The descriptor and OpenAPI schema are served
-- Health checks report `backend_configured: false`
-- Escrow mutations (create, fund, release, refund) return `503` until a real Blink key is set
-
-To test with real Lightning, set `BLINK_API_KEY` in `.env.docker` and restart:
-
-```bash
-docker compose down && docker compose up --build
-```
-
-### Reset the database
-
-```bash
-docker compose down -v   # removes the Postgres volume
-docker compose up --build
-```
-
-### Connect to Postgres directly
-
-```bash
-docker compose exec db psql -U postgres -d escrow
-```
+Reset the database with `docker compose down -v && docker compose up --build`.
 
 ---
 
-## API overview
+## Descriptor
 
-All protected routes live under `SERVICE_PATH_PREFIX` (default `/pontmore/v1`) and require a NIP-98 `Authorization: Nostr <base64>` header. The auth event is `kind 27235` with `['u', <full URL>]` and `['method', <HTTP method>]` tags, and a `['payload', sha256(body)]` tag when a body is present.
+The service advertises this PIP-01 content (URLs rewritten from `SERVICE_BASE_URL` at serve time):
 
-### Public
+```json
+{
+  "version": 1,
+  "escrow_type": "custodial_escrow",
+  "networks": ["lightning"],
+  "service": {
+    "schema": {
+      "type": "openapi",
+      "url": "https://escrow.example.com/pontmore/escrow-http/v1/openapi.json"
+    }
+  },
+  "expires_at": 2000000000
+}
+```
 
-| Method | Path | Description |
-| --- | --- | --- |
-| `GET` | `/health` | Liveness + backend status. |
-| `GET` | `/pontmore/v1/descriptor` | The PIP-01 escrow descriptor (`service.schema.url` rewritten live). |
-| `GET` | `/pontmore/v1/openapi/v1.0.0.json` | The immutable normative wire contract (`schema_url`). |
+Publish it as a signed `kind 30361` event:
 
-### Protected (NIP-98)
+```bash
+node scripts/publish-descriptor.js
+node scripts/publish-descriptor.js --publish
+```
 
-| Method | Path | Body | Description |
-| --- | --- | --- | --- |
-| `POST` | `/pontmore/v1/create` | New: `amount_sats`, required `funding_model` (`1_of_2` or `2_of_2`). Join: `enrollment_token`; the joining NIP-98 signer is bound at redemption. | Open an escrow or redeem an enrollment. |
-| `POST` | `/pontmore/v1/funding_instructions` | `escrow_id` | Return/create the Lightning invoice to fund. |
-| `POST` | `/pontmore/v1/fund_status` | `escrow_id` | Observe funding state (per-funder for multi-party). |
-| `POST` | `/pontmore/v1/release` | `escrow_id`, `release_decision`, `recipient`, `signatures`, `nonce`, `timestamp`, `result` | Release funds to the payee. |
-| `POST` | `/pontmore/v1/refund` | same as release | Refund funds to the funder(s). |
-| `POST` | `/pontmore/v1/cancel` | `escrow_id` | Cancel before funding, or after funding timeout with automatic partial refunds. |
-| `POST` | `/pontmore/v1/disputes` | `escrow_id`, `dispute_class`, `summary` | Raise a dispute. Caller must be a bound participant of the escrow (NIP-98 confirmed). Moves `active`/`release_pending` → `disputed`; the operator resolves under PIP-03. |
+The event tags are:
 
-### PIP-02 Coordination (NIP-98)
+```text
+["d", "escrow"]
+["t", "pontmore-network:lightning"]
+["t", "pontmore-contract:pontmore/escrow-http@1"]
+```
 
-| Method | Path | Body | Description |
-| --- | --- | --- | --- |
-| `POST` | `/pontmore/v1/coordination/root` | `{ event: <kind 7300 Nostr event>, descriptor_event: <kind 30361 Nostr event> }` | Submit a signed coordination root plus the PIP-01 descriptor it references. The descriptor is resolved and validated (signature, `e`/`a` identity, operator signer, created before the root, selectable at the root's `created_at`) before the root is stored. |
-| `POST` | `/pontmore/v1/coordination/action` | `{ event: <kind 7301 Nostr event> }` | Submit a signed coordination action. Validates linkage, authorization, and kernel invariants; re-derives state. Actions are appended and the chain tip advanced atomically. |
-| `GET` | `/pontmore/v1/coordination/:coordinationId` | — | Retrieve the derived coordination state by replaying the full chain. Forked coordinations return all retained sibling actions and no canonical branch. |
-
-Coordination routes need only the database (`SUPABASE_PROJECT_URL` / `SUPABASE_SERVICE_ROLE_KEY`) and `OPERATOR_PUBKEY`; a Blink API key is not required.
-
-### Operator (NIP-98 + `OPERATOR_PUBKEY`)
-
-| Method | Path | Description |
-| --- | --- | --- |
-| `GET` | `/pontmore/v1/operator/escrows` | List escrow instances (filter by `?state=`). |
-| `GET` | `/pontmore/v1/operator/escrows/:id` | Detail for one escrow (internal payment fields stripped; includes ledger payouts). |
-| `POST` | `/pontmore/v1/operator/disputes` | File a dispute on an escrow. |
-| `POST` | `/pontmore/v1/operator/disputes/:id/resolve` | Resolve a dispute and execute the payout. |
-| `POST` | `/pontmore/v1/operator/escrows/:id/cancel` | Cancel an expired/abandoned escrow with automatic refunds. |
-| `POST` | `/pontmore/v1/operator/escrows/:id/payouts/retry` | Retry unsent payouts for a terminal escrow from the ledger. |
-| `GET` | `/pontmore/v1/operator/descriptor` | The served descriptor (operator view). |
-| `POST` | `/pontmore/v1/operator/publish` | Broadcast a signed `kind 30361` descriptor event to relays. |
-| `POST` | `/pontmore/v1/operator/unpublish` | Broadcast a `kind 5` deletion event for descriptor event ids. |
-
-A static dashboard is served at `/operator`.
-
-### Disputes and payouts
-
-- **Dispute classes (PIP-03)** — `payment_not_received`, `payment_amount_mismatch`, `payout_not_sent`, `payout_amount_mismatch`, `escrow_funding_failure`, `conflicting_external_confirmations`, `fraud_or_impersonation_risk`, `timeout_and_abandonment`. Shared by the participant and operator endpoints via `lib/dispute.js`.
-- **Resolution is release/refund only.** The `resolution_mode` maps deterministically to one terminal outcome: `confirm_customer_claim` → refund, `confirm_agent_claim` → release, `cancel_and_refund` → refund. Split outcomes and "under review" states are intentionally not offered.
-- **Payout ledger (`escrow_payouts`)** — every operator-driven payout claims a ledger row (unique per escrow/purpose/recipient) before sending. Retries and the recovery job only pay rows that are not yet `sent` and whose claim lease has expired, so a crash or a duplicate request cannot pay a recipient twice.
-- **Recovery** — a cron job runs every 5 minutes (plus at startup): released escrows retry the decision payout; refunded/canceled escrows retry per-funder refunds, but only when ledger rows exist (pre-ledger escrows are skipped to avoid double-payment).
-- **Dashboard** — the operator dashboard at `/operator` has a dedicated Disputes tab, a mode-driven resolve form, a payout ledger view per escrow, and cancel/retry payout actions. All participant-controlled fields are HTML-escaped before rendering.
+`service.schema.url` points at the contract OpenAPI. That document's `servers[0].url` is the operation prefix. Capabilities, auth, and `base_url` come from `GET /interface`.
 
 ---
 
-## Release decisions
+## Quote economics
 
-A release/refund request carries a `release_decision` type and Schnorr (`BIP-340`) signatures over a canonical message:
+`POST /quotes` returns a signed envelope `{ quote, pubkey, signature }`. Canonical quote bytes use the contract key order. The root binds `commitments.quote` as `sha256-bytes@1` over the exact envelope bytes returned by this service.
+
+For amount `A`:
+
+- `fee_bearer`: `funder`
+- `operator_fee`: `ceil(A * PLATFORM_FEE_PERCENTAGE)`
+- `network_fee`: `ROUTING_FEE_SATS`
+- `gross`: `A + operator_fee` (BOLT11 invoice amount)
+- `payout`: `A - network_fee`
+
+---
+
+## Legacy API
+
+The original provider-specific routes remain under `/pontmore/v1` for existing operator tooling: `/create`, enrollment tokens, `/funding_instructions`, `/release`, `/refund`, `/cancel`, disputes, and the operator dashboard at `/operator`. Generic clients must not depend on them.
+
+Legacy coordination routes `/pontmore/v1/coordination/root`, `/coordination/action`, and `/coordination/:id` also remain. The common contract uses `/coordinations` instead.
+
+---
+
+## Architecture
 
 ```
-pontmore-escrow:v1:<escrow_id>:<action>:<recipient>:<result_hash>:<nonce>:<timestamp>
+server.js                       Express app: contract, legacy, operator, PIP-02 routes
+config/env.js                   Validated configuration + fee helpers
+lib/
+  escrow-http.js                pontmore/escrow-http@1 handlers
+  custody.js                    BOLT11 observation, payouts, escrow-published PIP-02 actions
+  quote.js                      Quote canonicalization and Schnorr signatures
+  capabilities.js               Advertised capability identifiers
+  contract-error.js             Contract error object and codes
+  escrow.js                     Legacy custodial escrow operations
+  nostr-auth.js                 NIP-98 auth middleware
+  pip01.js                      PIP-01 descriptor validation, including the common contract
+  pip02.js                      PIP-02 coordination chain engine
+  swap-profile.js               pontmore/swap@1
+services/
+  contract-store.js             Quotes, custody overlay, NIP-98 replay ids
+  coordination.js               PIP-02 storage (Supabase or memory)
+  blink.js                      Lightning backend (Blink or mock)
+public/
+  descriptor.json               PIP-01 descriptor advertising pontmore/escrow-http@1
+  openapi.json                  Common-contract OpenAPI
+  legacy-openapi.json           Legacy provider-specific OpenAPI
+schema.sql                      Postgres schema, including contract overlay tables
+test/escrow-http.test.js        Contract tests
 ```
-
-Supported formats:
-
-- **`mutual_consent`** — signatures from all bound participants.
-- **`operator_decision`** — a signature from the configured `OPERATOR_PUBKEY`.
-- **`oracle_signature`** — a signature from an `oracle_pubkey` registered in `ORACLE_PUBKEYS`.
-- **`application_signed_result`** — a valid Schnorr signature over the canonical message with a non-empty `result` payload. Any hex pubkey is accepted (no preconfigured allowlist); the signer is recorded in the decision payload.
-- **`threshold_participant_signatures`** — at least `threshold` distinct participant signatures.
-
-The descriptor advertises a `service.schema` pointer to the normative wire contract. Release, refund, and state-transition details are defined by the referenced OpenAPI schema, not repeated in the descriptor.
 
 ---
 
 ## Scripts
 
-Generate an authenticated curl command (uses `OPERATOR_NSEC` from `.env`):
-
 ```bash
-node scripts/curl-auth.js POST /pontmore/v1/create '{"amount_sats":1000,"description":"test"}'
-```
-
-Build, sign, and (optionally) broadcast the descriptor:
-
-```bash
-node scripts/publish-descriptor.js            # print the signed event
-node scripts/publish-descriptor.js --publish   # broadcast to Nostr relays
-# or: npm run publish
-```
-
-List published descriptor events and optionally delete them:
-
-```bash
-node scripts/list-descriptors.js            # list event ids
-node scripts/list-descriptors.js --delete   # list + broadcast kind 5 deletion
+node scripts/curl-auth.js POST /pontmore/escrow-http/v1/quotes '{"profile":"pontmore/swap@1","network":"lightning","amount":{"value":"60000","unit":"sat"},"funding_capability":"pontmore/funding-bolt11@1","payout_capability":"pontmore/payout-lightning-address@1","direction":"fiat_to_btc"}'
+node scripts/publish-descriptor.js
+node scripts/list-descriptors.js
 ```
 
 ## License

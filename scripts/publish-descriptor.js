@@ -42,6 +42,7 @@ function buildDescriptorEvent(descriptor, pubkeyHex, privkeyHex) {
   for (const network of descriptor.networks) {
     tags.push(['t', `pontmore-network:${network}`]);
   }
+  tags.push(['t', 'pontmore-contract:pontmore/escrow-http@1']);
 
   const event = {
     kind: KIND_ESCROW_DESCRIPTOR,
@@ -145,6 +146,7 @@ async function main() {
   }
 
   console.log('[publish] Operator pubkey:', pubkeyHex);
+  console.log('[publish] Contract base URL:', config.CONTRACT_BASE_URL);
   console.log('[publish] Schema URL:', config.SCHEMA_URL);
 
   const signedEvent = buildDescriptorEvent(descriptor, pubkeyHex, privkeyHex);
