@@ -219,18 +219,24 @@ describe('public discovery', () => {
     assert.equal(schema.json.servers[0].url, `${BASE}${PREFIX}`);
     assert.equal(schema.json['x-pontmore-contract'], 'pontmore/escrow-http@1');
     for (const path of [
-      '/interface', '/openapi.json', '/quotes', '/coordinations',
+      '/interface', '/openapi.json', '/quotes', '/quotes/{digest}', '/coordinations',
       '/coordinations/{coordination_id}',
       '/coordinations/{coordination_id}/actions',
       '/coordinations/{coordination_id}/funding-instructions',
       '/coordinations/{coordination_id}/funding',
       '/coordinations/{coordination_id}/payout',
+      '/coordinations/{coordination_id}/refund-target',
       '/coordinations/{coordination_id}/recovery',
     ]) {
       assert.ok(schema.json.paths[path], `missing path ${path}`);
     }
 
     const descriptor = await request('GET', `${PREFIX}/descriptor`);
+    assert.equal(descriptor.json.version, 1);
+    assert.equal(descriptor.json.escrow_type, 'custodial_escrow');
+    assert.deepEqual(descriptor.json.networks, ['lightning']);
+    assert.equal(typeof descriptor.json.expires_at, 'number');
+    assert.equal(descriptor.json.service.schema.type, 'openapi');
     assert.equal(descriptor.json.service.contract, 'pontmore/escrow-http@1');
     assert.equal(descriptor.json.service.base_url, iface.json.base_url);
     assert.equal(descriptor.json.service.schema.url, `${BASE}${PREFIX}/openapi.json`);
@@ -278,6 +284,19 @@ describe('auth and quotes', () => {
     });
     assert.equal(bad.status, 422);
     assert.equal(bad.json.code, 'unsupported_capability');
+  });
+
+  it('returns the exact signed quote envelope for GET /quotes/{digest}', async () => {
+    const quote = await createQuote();
+    const digest = quote.digest.slice('sha256:'.length);
+    const fetched = await request('GET', `${PREFIX}/quotes/${digest}`, { priv: AGENT_PRIV });
+    assert.equal(fetched.status, 200, fetched.text);
+    assert.equal(fetched.text, quote.bytes);
+    assert.equal(verifySignedQuote(fetched.json), true);
+
+    const missing = await request('GET', `${PREFIX}/quotes/${'ab'.repeat(32)}`, { priv: AGENT_PRIV });
+    assert.equal(missing.status, 404);
+    assert.equal(missing.json.code, 'not_found');
   });
 });
 
@@ -418,7 +437,7 @@ describe('coordination lifecycle', () => {
     const secured = await request('GET', `${PREFIX}/coordinations/${root.id}`, { priv: AGENT_PRIV });
     assert.equal(secured.json.state, 'secured');
 
-    const refundTarget = await request('PUT', `${PREFIX}/coordinations/${root.id}/payout`, {
+    const refundTarget = await request('PUT', `${PREFIX}/coordinations/${root.id}/refund-target`, {
       priv: AGENT_PRIV,
       body: {
         capability: 'pontmore/payout-lightning-address@1',
@@ -426,6 +445,34 @@ describe('coordination lifecycle', () => {
       },
     });
     assert.equal(refundTarget.status, 204, refundTarget.text);
+
+    const refundRetry = await request('PUT', `${PREFIX}/coordinations/${root.id}/refund-target`, {
+      priv: AGENT_PRIV,
+      body: {
+        capability: 'pontmore/payout-lightning-address@1',
+        target: { address: 'agent@example.com' },
+      },
+    });
+    assert.equal(refundRetry.status, 204);
+
+    const refundConflict = await request('PUT', `${PREFIX}/coordinations/${root.id}/refund-target`, {
+      priv: AGENT_PRIV,
+      body: {
+        capability: 'pontmore/payout-lightning-address@1',
+        target: { address: 'other-agent@example.com' },
+      },
+    });
+    assert.equal(refundConflict.status, 409);
+    assert.equal(refundConflict.json.code, 'conflict');
+
+    const customerRefund = await request('PUT', `${PREFIX}/coordinations/${root.id}/refund-target`, {
+      priv: CUSTOMER_PRIV,
+      body: {
+        capability: 'pontmore/payout-lightning-address@1',
+        target: { address: 'customer@example.com' },
+      },
+    });
+    assert.equal(customerRefund.status, 403);
 
     // authorize_refund requires fiat_pay_by to have elapsed. Build a second
     // coordination whose deadline is already in the past after funding.
@@ -439,7 +486,7 @@ describe('coordination lifecycle', () => {
     blinkMock.markPaid(pastInstr.json.instruction.payment_hash);
     await request('GET', `${PREFIX}/coordinations/${past.root.id}`, { priv: AGENT_PRIV });
 
-    await request('PUT', `${PREFIX}/coordinations/${past.root.id}/payout`, {
+    await request('PUT', `${PREFIX}/coordinations/${past.root.id}/refund-target`, {
       priv: AGENT_PRIV,
       body: {
         capability: 'pontmore/payout-lightning-address@1',
@@ -495,6 +542,116 @@ describe('legacy surface', () => {
     assert.equal(health.status, 200);
     const descriptor = await request('GET', '/pontmore/v1/descriptor');
     assert.equal(descriptor.status, 200);
+    assert.equal(descriptor.json.version, 1);
+    assert.equal(descriptor.json.escrow_type, 'custodial_escrow');
+    assert.deepEqual(descriptor.json.networks, ['lightning']);
+    assert.equal(descriptor.json.service.schema.type, 'openapi');
+    assert.equal(typeof descriptor.json.expires_at, 'number');
     assert.equal(descriptor.json.service.contract, 'pontmore/escrow-http@1');
+
+    const legacySchema = await request('GET', '/pontmore/v1/openapi/v1.0.0.json');
+    assert.equal(legacySchema.status, 200);
+    assert.ok(legacySchema.json.paths['/create']);
+  });
+
+  it('accepts a refund target via PUT payout for clients already using that path', async () => {
+    const past = await bindSwap();
+    assert.equal(past.bind.status, 200, past.bind.text);
+    const accept = await submitAction(AGENT_PRIV, past.root.id, past.root.id, 'core/accept');
+    assert.equal(accept.res.status, 200, accept.res.text);
+    const instr = await request('GET', `${PREFIX}/coordinations/${past.root.id}/funding-instructions`, {
+      priv: AGENT_PRIV,
+    });
+    blinkMock.markPaid(instr.json.instruction.payment_hash);
+    await request('GET', `${PREFIX}/coordinations/${past.root.id}`, { priv: AGENT_PRIV });
+
+    const compat = await request('PUT', `${PREFIX}/coordinations/${past.root.id}/payout`, {
+      priv: AGENT_PRIV,
+      body: {
+        capability: 'pontmore/payout-lightning-address@1',
+        target: { address: 'agent@example.com' },
+      },
+    });
+    assert.equal(compat.status, 204, compat.text);
+
+    const tip = await coordinationTip(past.root.id);
+    const refundAuth = signEvent({
+      kind: 7301,
+      pubkey: AGENT_PUB,
+      created_at: past.deadlines.fiat_pay_by + 1,
+      tags: [
+        ['e', past.root.id, '', 'root'],
+        ['e', tip, '', 'prev'],
+      ],
+      content: JSON.stringify({ version: 2, action: 'core/authorize_refund' }),
+    }, AGENT_PRIV);
+    const refundRes = await request('POST', `${PREFIX}/coordinations/${past.root.id}/actions`, {
+      priv: AGENT_PRIV,
+      body: { event: refundAuth },
+    });
+    assert.equal(refundRes.status, 200, refundRes.text);
+    assert.equal(refundRes.json.state, 'refunded');
+  });
+
+  it('still accepts a schema-only descriptor on the legacy coordination root path', async () => {
+    const schemaOnly = signEvent({
+      kind: 30361,
+      pubkey: OPERATOR_PUB,
+      created_at: Math.floor(Date.now() / 1000) - 5,
+      tags: [
+        ['d', 'escrow'],
+        ['t', 'pontmore-network:lightning'],
+      ],
+      content: JSON.stringify({
+        version: 1,
+        escrow_type: 'custodial_escrow',
+        networks: ['lightning'],
+        service: {
+          schema: {
+            type: 'openapi',
+            url: 'https://escrow.example.com/pontmore/v1/openapi/v1.0.0.json',
+          },
+        },
+        expires_at: Math.floor(Date.now() / 1000) + 86400,
+      }),
+    }, OPERATOR_PRIV);
+
+    const deadlines = futureDeadlines();
+    const root = signEvent({
+      kind: 7300,
+      pubkey: CUSTOMER_PUB,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [
+        ['p', AGENT_PUB, '', 'swap/agent'],
+        ['p', CUSTOMER_PUB, '', 'swap/customer'],
+        ['p', OPERATOR_PUB, '', 'core/escrow'],
+        ['p', RESOLVER_PUB, '', 'core/resolver'],
+        ['e', schemaOnly.id, '', 'escrow-version'],
+        ['a', `30361:${OPERATOR_PUB}:escrow`, '', 'escrow'],
+      ],
+      content: JSON.stringify({
+        version: 2,
+        profile: 'pontmore/swap@1',
+        terms: {
+          direction: 'fiat_to_btc',
+          fiat: { currency: 'KES', amount: '1000' },
+          bitcoin: { amount: '60000', unit: 'sat', network: 'lightning' },
+          payment_channel: 'mpesa-ke-kes@1',
+          deadlines: {
+            fiat_pay_by: deadlines.fiat_pay_by,
+            fiat_confirm_by: deadlines.fiat_confirm_by,
+          },
+        },
+        expires_at: deadlines.expires_at,
+      }),
+    }, CUSTOMER_PRIV);
+
+    const bound = await request('POST', '/pontmore/v1/coordination/root', {
+      priv: CUSTOMER_PRIV,
+      body: { event: root, descriptor_event: schemaOnly },
+    });
+    assert.equal(bound.status, 200, bound.text);
+    assert.equal(bound.json.coordination_id, root.id);
+    assert.equal(bound.json.valid, true);
   });
 });

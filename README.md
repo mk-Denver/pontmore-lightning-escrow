@@ -45,17 +45,23 @@ Default local contract prefix: `http://localhost:3000/pontmore/escrow-http/v1`
 | `GET` | `/interface` | none |
 | `GET` | `/openapi.json` | none |
 | `POST` | `/quotes` | NIP-98 |
+| `GET` | `/quotes/{digest}` | NIP-98 |
 | `POST` | `/coordinations` | NIP-98 |
 | `GET` | `/coordinations/{coordination_id}` | NIP-98 |
 | `POST` | `/coordinations/{coordination_id}/actions` | NIP-98 |
 | `GET` | `/coordinations/{coordination_id}/funding-instructions` | NIP-98 |
 | `POST` | `/coordinations/{coordination_id}/funding` | NIP-98 |
 | `PUT` | `/coordinations/{coordination_id}/payout` | NIP-98 |
+| `PUT` | `/coordinations/{coordination_id}/refund-target` | NIP-98 |
 | `GET` | `/coordinations/{coordination_id}/recovery` | NIP-98 |
 
 `coordination_id` is the lowercase hex `kind 7300` root event id. Status responses contain only safe facts. Invoices, payment hashes, and payout targets stay on the private funding, payout, and recovery routes.
 
-Funding for this escrow is a BOLT11 invoice. The Bitcoin provider pays the invoice; the service observes payment and publishes `core/secure`. `POST .../funding` is accepted for BOLT11 and returns current status. The settlement recipient sets a Lightning Address (or optional BOLT11 invoice) with `PUT .../payout` before `core/settle`.
+Funding for this escrow is a BOLT11 invoice. The Bitcoin provider pays the invoice; the service observes payment and publishes `core/secure`. `POST .../funding` is accepted for BOLT11 and returns current status. The settlement recipient sets a Lightning Address (or optional BOLT11 invoice) with `PUT .../payout` before `core/settle`. The Bitcoin provider sets the refund destination with `PUT .../refund-target`. Clients that already set a refund destination through `PUT .../payout` continue to work.
+
+`GET /quotes/{digest}` returns the exact signed quote envelope. `{digest}` is the 64 hex characters of `commitments.quote` without the `sha256:` prefix.
+
+The published descriptor keeps the PIP-01 fields older clients already read: `version`, `escrow_type`, `networks`, `expires_at`, and `service.schema`. Schema-only descriptors remain valid on the legacy coordination path.
 
 ---
 
@@ -136,7 +142,7 @@ docker compose logs escrow | grep OPERATOR_PUBKEY
 
 With `BLINK_API_KEY` blank, discovery endpoints work and custody mutations return `unavailable` until a key or `LIGHTNING_BACKEND=mock` is set.
 
-The published contract requires `https://` for `service.base_url`. Local Docker uses `http://localhost:3000` so a client on the same machine can call it; put TLS in front of any shared deployment.
+Production descriptors use `https://` for `service.base_url` and `service.schema.url`. Development may use `http://` only on `localhost`, `127.0.0.1`, or `::1`.
 
 Reset the database with `docker compose down -v && docker compose up --build`.
 
